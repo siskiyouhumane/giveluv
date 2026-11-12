@@ -1,0 +1,23 @@
+# frozen_string_literal: true
+
+require_relative "giveluv/version"
+require_relative "giveluv/errors"
+require_relative "giveluv/email"
+require_relative "giveluv/phone"
+require_relative "giveluv/paths"
+require_relative "giveluv/config"
+require_relative "giveluv/exclusions"
+require_relative "giveluv/store"
+require_relative "giveluv/http"
+require_relative "giveluv/shelterluv/person"
+require_relative "giveluv/shelterluv/client"
+require_relative "giveluv/givebutter/contact"
+require_relative "giveluv/givebutter/directory"
+require_relative "giveluv/givebutter/client"
+require_relative "giveluv/sync"
+require_relative "giveluv/report"
+require_relative "giveluv/cli"
+
+# Syncs Shelterluv adopters into Givebutter contacts.
+module Giveluv
+end
