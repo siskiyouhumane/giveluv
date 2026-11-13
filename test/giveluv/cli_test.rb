@@ -69,7 +69,6 @@ module Giveluv
       out, = giveluv("status")
 
       assert_match(/Last sync\s+full, \d{4}-\d\d-\d\d \d\d:\d\d UTC, 36-month window/, out)
-      assert_match(/Created\s+1 active, 1 inactive/, out)
       assert_includes out, "(1 address)"
     end
 
@@ -82,13 +81,13 @@ module Giveluv
 
       assert_empty err
       assert_includes out, "Full sync\n"
-      assert_match(/Created active\s+1$/, out)
-      assert_match(/Created inactive\s+1$/, out)
+      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created unsubscribed\s+1$/, out)
       assert_equal [
         { "first_name" => "Pat", "last_name" => "Adopter", "primary_email" => "adopter1@example.com",
-          "external_id" => "shelterluv-1", "email_subscription" => true, "tags" => ["giveluv-active"] },
+          "email_subscription" => true, "tags" => ["giveluv"] },
         { "first_name" => "Pat", "last_name" => "Adopter", "primary_email" => "adopter2@example.com",
-          "external_id" => "shelterluv-2", "email_subscription" => false, "tags" => ["giveluv-inactive"] }
+          "email_subscription" => false, "tags" => ["giveluv"] }
       ], @created
     end
 
@@ -99,9 +98,9 @@ module Giveluv
 
       out, = giveluv("full")
 
-      assert_match(/Already in Givebutter\s+1$/, out)
+      assert_match(/Left alone \(untagged\)\s+1$/, out)
       assert_match(/Excluded\s+1$/, out)
-      assert_equal ["adopter3@example.com"], @created.map { |body| body["primary_email"] }
+      assert_equal(["adopter3@example.com"], @created.map { |body| body["primary_email"] })
     end
 
     def test_months_moves_the_cutoff_sent_to_shelterluv
@@ -142,29 +141,26 @@ module Giveluv
       out, = giveluv("full", "--dry-run")
 
       assert_includes out, "Full sync (dry run, nothing was changed)"
-      assert_match(/Created active\s+1$/, out)
+      assert_match(/Created subscribed\s+1$/, out)
       assert_empty @created
       assert_match(/Last sync\s+never/, giveluv("status").first)
     end
 
-    def test_force_activates_contacts_created_inactive_by_an_earlier_sync
-      stub_apis(adopters: [adopter(1, recent: false)])
-      giveluv("full")
-      WebMock.reset!
-      stub_apis(adopters: [adopter(1, recent: true)],
-                contacts: [contact(9001, "adopter1@example.com", tags: ["giveluv-inactive"], subscribed: false)])
-      stub_request(:put, "#{CONTACTS}/9001").to_return(json_response({}))
-      stub_request(:post, "#{CONTACTS}/9001/tags/add").to_return(json_response({}))
-      stub_request(:post, "#{CONTACTS}/9001/tags/remove").to_return(json_response({}))
+    def test_full_sync_refreshes_tagged_contacts_and_leaves_untagged_ones_alone
+      stub_apis(adopters: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true),
+                           adopter(2, { "Phone" => "(530) 555-0101" }, recent: true)],
+                contacts: [contact(50, "adopter1@example.com", tags: ["giveluv"]), contact(51, "adopter2@example.com")])
+      stub_request(:put, "#{CONTACTS}/50").to_return(json_response({}))
 
-      out, = giveluv("full", "--months", "48", "--force")
+      out, err = giveluv("full")
 
-      assert_includes out, "Full sync (forced)"
-      assert_match(/Activated\s+1$/, out)
-      assert_requested :put, "#{CONTACTS}/9001", body: hash_including("email_opt_in" => true)
-      assert_requested :post, "#{CONTACTS}/9001/tags/add", body: { tags: ["giveluv-active"] }
-      assert_requested :post, "#{CONTACTS}/9001/tags/remove", body: { tags: ["giveluv-inactive"] }
-      assert_match(/Created\s+1 active, 0 inactive/, giveluv("status").first)
+      assert_empty err
+      assert_match(/Updated \(tagged\)\s+1$/, out)
+      assert_match(/Left alone \(untagged\)\s+1$/, out)
+      assert_requested :put, "#{CONTACTS}/50",
+                       body: hash_including("phones" => [{ "value" => "+15305550100", "is_primary" => true }])
+      assert_not_requested :put, "#{CONTACTS}/51"
+      assert_empty @created
     end
 
     # -- phone numbers and addresses ---------------------------------------
@@ -178,9 +174,9 @@ module Giveluv
       out, err = giveluv("full")
 
       assert_empty err
-      assert_match(/Phones added\s+1$/, out)
-      assert_match(/Addresses added\s+1$/, out)
-      assert_equal %w[first_name last_name primary_email external_id email_subscription tags], @created.first.keys
+      assert_match(/Phones set\s+1$/, out)
+      assert_match(/Addresses set\s+1$/, out)
+      assert_equal %w[first_name last_name primary_email email_subscription tags], @created.first.keys
       assert_requested(:put, "#{CONTACTS}/9001") do |request|
         body = JSON.parse(request.body)
         body["phones"] == [{ "value" => "+15305550100", "is_primary" => true }] && body["sms_opt_in"] == false
@@ -197,7 +193,7 @@ module Giveluv
 
       out, err = giveluv("full")
 
-      assert_match(/Created active\s+1$/, out)
+      assert_match(/Created subscribed\s+1$/, out)
       assert_match(/Phones rejected\s+1$/, out)
       assert_match(/Failed\s+0$/, out)
       assert_includes err, "phone rejected: adopter1@example.com [Shelterluv 1]"
@@ -210,14 +206,14 @@ module Giveluv
       out, err = giveluv("full")
 
       assert_empty err
-      assert_match(/Created active\s+1$/, out)
+      assert_match(/Created subscribed\s+1$/, out)
       assert_match(/Phones unusable\s+1$/, out)
       assert_not_requested :put, /givebutter/
     end
 
     # -- report ------------------------------------------------------------
 
-    def test_report_writes_a_csv_of_every_adopter_and_changes_nothing
+    def test_report_writes_a_csv_of_every_adopter
       stub_apis(adopters: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true), adopter(2, recent: false),
                            adopter(3, recent: true)],
                 contacts: [contact(50, "adopter3@example.com")])
@@ -231,34 +227,18 @@ module Giveluv
       assert_equal %w[adopter1@example.com adopter2@example.com adopter3@example.com], table["Email"]
       assert_equal ["(530) 555-0100", nil, nil], table["Phone"]
       assert_equal [nil, nil, "50"], table["Givebutter ID"]
-      assert_includes out, "Full sync (dry run, nothing was changed)"
       assert_includes out, "Report written to #{path} (3 adopters)"
     end
 
     def test_report_makes_no_changes_to_givebutter_or_the_database
       stub_apis(adopters: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true)])
 
-      giveluv("full", "--report", File.join(@home, "review.csv"))
+      out, = giveluv("full", "--report", File.join(@home, "review.csv"))
 
+      assert_includes out, "Full sync (dry run, nothing was changed)"
       assert_empty @created
       assert_not_requested :put, /givebutter/
       assert_match(/Last sync\s+never/, giveluv("status").first)
-    end
-
-    def test_report_honours_force_and_months
-      stub_apis(adopters: [adopter(1, recent: false)])
-      giveluv("full")
-      WebMock.reset!
-      stub_apis(adopters: [adopter(1, recent: true)],
-                contacts: [contact(9001, "adopter1@example.com", tags: ["giveluv-inactive"], subscribed: false)])
-      path = File.join(@home, "review.csv")
-
-      giveluv("full", "--months", "48", "--force", "--report", path)
-      text = File.read(path, encoding: "UTF-8")
-
-      assert_includes text, "Re-subscribe,Created unsubscribed earlier; adopted in the last 48 months"
-      assert_not_requested :put, /givebutter/
-      assert_match(/Created\s+0 active, 1 inactive/, giveluv("status").first)
     end
 
     def test_report_into_a_missing_folder_fails_before_contacting_either_service
@@ -266,7 +246,7 @@ module Giveluv
 
       _, err = giveluv("full", "--report", File.join(@home, "nope", "review.csv"), exits: true)
 
-      assert_includes err, "--report: no such folder #{File.join(@home, 'nope')}"
+      assert_includes err, "Can't write to #{File.join(@home, 'nope')}: no such folder"
       assert_not_requested :get, CONTACTS, query: hash_including({})
     end
 
@@ -298,15 +278,117 @@ module Giveluv
       out, = giveluv("incremental")
 
       assert_includes out, "Incremental sync\n"
-      assert_match(/Created active\s+1$/, out)
+      assert_match(/Created subscribed\s+1$/, out)
       assert_equal 1, @people_queries.size
       assert_in_delta started - Sync::OVERLAP, @people_queries.first.fetch("from").to_i, 120
     end
 
-    def test_incremental_does_not_accept_force
-      _, err = giveluv("incremental", "--force", exits: true)
+    # -- review from exported files ----------------------------------------
 
-      assert_match(/force/i, err)
+    def test_review_writes_the_report_from_exports_without_api_keys
+      @env["SHELTERLUV_API_KEY"] = @env["GIVEBUTTER_API_KEY"] = nil
+      write_exports(people: [[recent, "SISK-P-1", "Pat Adopter", "(530) 555-0100", "pat@example.com"],
+                             [old, "SISK-P-2", "Sam Adopter", nil, "sam@example.com"],
+                             [recent, "SISK-P-3", "Known Donor", nil, "known@example.com"]],
+                    contacts: [["50", "Known", "Donor", "KNOWN@example.com"]])
+      path = File.join(@home, "review.csv")
+
+      out, err = giveluv("review", path, "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
+      table = CSV.parse(File.read(path, encoding: "UTF-8").delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
+
+      assert_empty err
+      assert_includes out, "Review from exported files (dry run, nothing was changed)"
+      assert_match(/Givebutter\s+2 contacts/, out)
+      assert_equal ["Create, subscribed", "Create, unsubscribed", "Skip"], table["Action"]
+      assert_equal ["(530) 555-0100", nil, nil], table["Phone"]
+      assert_equal [nil, nil, "50"], table["Givebutter ID"]
+    end
+
+    def test_review_without_a_report_file_prints_only_the_summary
+      write_exports(people: [[recent, "SISK-P-1", "Pat Adopter", nil, "pat@example.com"]], contacts: [])
+
+      out, = giveluv("review", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
+
+      assert_match(/Created subscribed\s+1$/, out)
+      refute_includes out, "Report written"
+      assert_match(/Last sync\s+never/, giveluv("status").first)
+    end
+
+    def test_review_honours_months_and_the_exclusion_list
+      write_exports(people: [[old, "SISK-P-1", "Pat Adopter", nil, "pat@example.com"],
+                             [recent, "SISK-P-2", "Sam Adopter", nil, "sam@example.com"]], contacts: [])
+      write_exclusions("sam@example.com\n")
+
+      out, = giveluv("review", "--months", "48", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
+
+      assert_includes out, "Active window    48 months"
+      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Excluded\s+1$/, out)
+    end
+
+    def test_review_reports_a_missing_column_without_a_backtrace
+      write_exports(people: [], contacts: [])
+      File.write(@givebutter_files.first, "Name,Email\n")
+
+      _, err = giveluv("review", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files, exits: true)
+
+      assert_includes err, "#{@givebutter_files.first} has no Givebutter Contact ID"
+      refute_includes err, ".rb:"
+    end
+
+    def test_review_can_split_the_result_into_an_import_file_and_a_report_of_the_rest
+      write_exports(people: [[recent, "SISK-P-1", "Pat Adopter", "(530) 555-0100", "pat@example.com"],
+                             [recent, "SISK-P-2", "Known Donor", nil, "known@example.com"],
+                             [recent, "SISK-P-3", "No Email", nil, nil]],
+                    contacts: [["50", "Known", "Donor", "known@example.com"]])
+      import_path = File.join(@home, "import.csv")
+      report_path = File.join(@home, "rest.csv")
+
+      out, = giveluv("review", report_path, "--import", import_path,
+                     "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
+      import = CSV.parse(File.read(import_path, encoding: "bom|utf-8"), headers: true)
+      rest = CSV.parse(File.read(report_path).delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
+
+      assert_includes out, "Import file written to #{import_path} (1 contact)"
+      assert_includes out, "Report written to #{report_path} (2 adopters)"
+      assert_equal Givebutter::ImportFile::HEADERS, import.headers
+      assert_equal([["Pat", "Adopter", "pat@example.com", "+15305550100", "yes"]],
+                   import.map do |row|
+                     row.values_at("First Name", "Last Name", "Primary Email", "Primary Phone Number",
+                                   "Email Subscription Status")
+                   end)
+      assert_equal %w[Skip Skip], rest["Action"]
+    end
+
+    def test_emails_only_trims_the_import_file_to_names_emails_and_required_fields
+      write_exports(people: [[recent, "SISK-P-1", "Pat Adopter", "(530) 555-0100", "pat@example.com"]], contacts: [])
+      path = File.join(@home, "import.csv")
+
+      giveluv("review", "--import", path, "--emails-only", "--shelterluv", @shelterluv_file,
+              "--givebutter", *@givebutter_files)
+      import = CSV.parse(File.read(path, encoding: "bom|utf-8"), headers: true)
+
+      assert_equal Givebutter::ImportFile::HEADERS - Givebutter::ImportFile::DETAIL_HEADERS, import.headers
+      assert_equal ["pat@example.com"], import["Primary Email"]
+    end
+
+    def test_an_import_file_alone_implies_a_dry_run
+      stub_apis(adopters: [adopter(1, recent: true)])
+      path = File.join(@home, "import.csv")
+
+      out, = giveluv("full", "--import", path)
+
+      assert_includes out, "Full sync (dry run, nothing was changed)"
+      assert_includes out, "Import file written to #{path} (1 contact)"
+      assert_equal ["adopter1@example.com"],
+                   CSV.parse(File.read(path, encoding: "bom|utf-8"), headers: true)["Primary Email"]
+      assert_empty @created
+    end
+
+    def test_review_requires_both_export_options
+      _, err = giveluv("review", exits: true)
+
+      assert_match(/shelterluv/, err)
     end
 
     # -- failures ----------------------------------------------------------
@@ -360,7 +442,7 @@ module Giveluv
       out, err = giveluv("full", exits: true)
 
       assert_match(/Failed\s+1$/, out)
-      assert_match(/Created active\s+1$/, out)
+      assert_match(/Created subscribed\s+1$/, out)
       assert_includes err, "failed: adopter1@example.com [Shelterluv 1]"
       assert_includes err, "The name is required."
       assert_includes err, "1 adopter failed"
@@ -387,6 +469,28 @@ module Giveluv
     def write_exclusions(text)
       FileUtils.mkdir_p(@paths.config_dir)
       File.write(@paths.exclusions_file, text)
+    end
+
+    def recent = Time.now.utc - (30 * 86_400)
+    def old = Time.now.utc - (3 * 365 * 86_400)
+
+    # Writes a Shelterluv custom report and Givebutter people and company
+    # exports into the temporary home, in the columns the real exports use.
+    def write_exports(people:, contacts:)
+      headers = ["Date Created", "Person ID", "Name", "Primary Phone", "Primary Email"]
+      @shelterluv_file = TestSupport::Xlsx.write(File.join(@home, "adopters.xlsx"), [headers, *people])
+      @givebutter_files = [File.join(@home, "contacts.csv"), File.join(@home, "companies.csv")]
+      CSV.open(@givebutter_files[0], "w") do |csv|
+        csv << ["Givebutter Contact ID", "First Name", "Last Name", "Primary Email", "Additional Emails", "Tags",
+                "Engage Email Subscribed"]
+        contacts.each { |id, first, last, email| csv << [id, first, last, email, "", "", "TRUE"] }
+      end
+      CSV.open(@givebutter_files[1], "w") do |csv|
+        csv << ["Givebutter Contact ID", "Company Name", "Point Of Contact Primary Email",
+                "Point Of Contact Additional Emails", "Primary Email", "Additional Emails", "Tags",
+                "Engage Email Subscribed"]
+        csv << ["77", "Acme Pet Supply", "", "", "hello@acme.example", "", "donor", "FALSE"]
+      end
     end
 
     # `extra` adds or overrides fields on the Shelterluv record, such as "Phone".

@@ -1,0 +1,50 @@
+# frozen_string_literal: true
+
+module Giveluv
+  module Givebutter
+    # Contacts read from Givebutter's CSV exports instead of the API. It
+    # answers the same `contacts` as Client, so a dry run or report can
+    # dedupe against the account without an API key. It can't write.
+    #
+    # Givebutter exports people and companies as separate files; pass both.
+    # Every email on a row counts for matching, including a company's point
+    # of contact.
+    class Export
+      REQUIRED = ["Givebutter Contact ID", "Primary Email", "Additional Emails", "Tags",
+                  "Engage Email Subscribed"].freeze
+      PERSON_COLUMNS = ["First Name", "Last Name"].freeze
+      COMPANY_COLUMN = "Company Name"
+      CONTACT_EMAILS = ["Point Of Contact Primary Email", "Point Of Contact Additional Emails"].freeze
+
+      def self.load(*paths) = new(paths.map { |path| Table.load(path) })
+
+      def initialize(tables)
+        @contacts = tables.flat_map { |table| contacts_in(table) }
+      end
+
+      def contacts = @contacts.each
+
+      private
+
+      def contacts_in(table)
+        table.require(*REQUIRED)
+        company = table.column?(COMPANY_COLUMN)
+        table.require(*PERSON_COLUMNS) unless company
+        table.map { |row| contact(row, company: company) }
+      end
+
+      def contact(row, company:)
+        first_name, last_name = company ? [row[COMPANY_COLUMN], ""] : PERSON_COLUMNS.map { |column| row[column] }
+        Contact.from_api(
+          "id" => row["Givebutter Contact ID"], "first_name" => first_name, "last_name" => last_name,
+          "primary_email" => row["Primary Email"], "emails" => additional_emails(row),
+          "tags" => row["Tags"], "is_email_subscribed" => row["Engage Email Subscribed"].to_s.casecmp?("true")
+        )
+      end
+
+      def additional_emails(row)
+        ["Additional Emails", *CONTACT_EMAILS].flat_map { |column| row[column].to_s.split(",") }
+      end
+    end
+  end
+end

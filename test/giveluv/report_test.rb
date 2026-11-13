@@ -26,16 +26,18 @@ module Giveluv
     def test_each_outcome_has_its_own_action_and_reason
       Sync::OUTCOMES.each { |outcome| @report << entry(build_person, outcome) }
 
-      assert_equal [
+      expected = [
         ["Create, subscribed", "Adopted in the last 24 months"],
         ["Create, unsubscribed", "Last adopted more than 24 months ago"],
-        ["Re-subscribe", "Created unsubscribed earlier; adopted in the last 24 months"],
-        ["Skip", "Already in Givebutter"],
+        ["Update", "Already in Givebutter with the tag; phone and address refreshed from Shelterluv"],
+        ["Skip", "Already in Givebutter without the tag; left alone"],
         ["Skip", "On the exclusion list"],
         ["Skip", "No usable email address"],
         ["Skip", "Same email as an earlier adopter in this list"],
         ["Failed", "Givebutter rejected the contact"]
-      ], rows.drop(1).map { |row| row.first(2) }
+      ]
+
+      assert_equal(expected, rows.drop(1).map { |row| row.first(2) })
     end
 
     def test_reasons_use_the_reports_own_window
@@ -96,7 +98,7 @@ module Giveluv
     def test_rows_keep_the_order_they_were_added
       @report << entry(build_person(id: "2"), :existing) << entry(build_person(id: "1"), :existing)
 
-      assert_equal %w[2 1], rows.drop(1).map { |row| row[column("Shelterluv ID")] }
+      assert_equal(%w[2 1], rows.drop(1).map { |row| row[column("Shelterluv ID")] })
       assert_equal 2, @report.size
     end
 
@@ -112,6 +114,18 @@ module Giveluv
         assert_equal @report.to_csv, text.delete_prefix(Report::BYTE_ORDER_MARK)
         assert_includes text, "Zoë"
       end
+    end
+
+    def test_only_and_except_split_the_report_by_outcome
+      @report << entry(build_person(id: "1"), :created_active) << entry(build_person(id: "2"), :existing) <<
+        entry(build_person(id: "3"), :created_inactive)
+
+      kept = @report.only(:created_active, :created_inactive)
+      rest = @report.except(:created_active, :created_inactive)
+
+      assert_equal(%w[1 3], kept.entries.map { |e| e.person.id })
+      assert_equal(%w[2], rest.entries.map { |e| e.person.id })
+      assert_equal [24, 24, 3], [kept.months, rest.months, @report.size]
     end
 
     private

@@ -45,25 +45,24 @@ module Giveluv
         assert_not_requested :get, CONTACTS, query: hash_including({})
       end
 
-      def test_creates_a_subscribed_contact
+      def test_creates_a_subscribed_tagged_contact_from_name_and_email_only
         stub_request(:post, CONTACTS).to_return(json_response(record(77)))
 
-        contact = @client.create_contact(build_person(id: "1503822"), tags: ["giveluv-active"], subscribed: true)
+        contact = @client.create_contact(build_person(id: "1503822"), tags: ["giveluv"], subscribed: true)
 
         assert_equal "77", contact.id
         assert_requested :post, CONTACTS, headers: { "Authorization" => "Bearer gb-key" }, body: {
           first_name: "Pat", last_name: "Adopter", primary_email: "pat@example.com",
-          external_id: "shelterluv-1503822", email_subscription: true, tags: ["giveluv-active"]
+          email_subscription: true, tags: ["giveluv"]
         }
       end
 
       def test_creates_an_unsubscribed_contact
         stub_request(:post, CONTACTS).to_return(json_response(record(78)))
 
-        @client.create_contact(build_person, tags: ["giveluv-inactive"], subscribed: false)
+        @client.create_contact(build_person, tags: ["giveluv"], subscribed: false)
 
-        assert_requested :post, CONTACTS,
-                         body: hash_including("email_subscription" => false, "tags" => ["giveluv-inactive"])
+        assert_requested :post, CONTACTS, body: hash_including("email_subscription" => false, "tags" => ["giveluv"])
       end
 
       def test_reads_a_created_contact_wrapped_in_a_data_envelope
@@ -83,7 +82,7 @@ module Giveluv
         assert_includes error.message, "The name is required."
       end
 
-      def test_adds_a_phone_number_with_texting_switched_off
+      def test_sets_a_phone_number_with_texting_switched_off
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
         @client.add_phone(build_contact(id: "42"), build_person(first_name: "Sam", phone: "+15305550100"))
@@ -94,11 +93,11 @@ module Giveluv
         }
       end
 
-      def test_adds_an_address_for_a_subscribed_contact_without_touching_the_mail_subscription
+      def test_sets_an_address_without_mentioning_the_mail_subscription
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
         person = build_person(address: build_address(unit: "Apt 4"))
 
-        @client.add_address(build_contact(id: "42"), person, country: "US", subscribed: true)
+        @client.add_address(build_contact(id: "42"), person, country: "US")
 
         assert_requested :put, "#{CONTACTS}/42", body: {
           first_name: "Pat", last_name: "Adopter",
@@ -107,11 +106,11 @@ module Giveluv
         }
       end
 
-      def test_adds_an_address_for_an_unsubscribed_contact_and_turns_mail_off
+      def test_sets_an_address_and_turns_mail_off_for_a_new_unsubscribed_contact
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
         person = build_person(address: build_address)
 
-        @client.add_address(build_contact(id: "42"), person, country: "US", subscribed: false)
+        @client.add_address(build_contact(id: "42"), person, country: "US", unsubscribe_mail: true)
 
         assert_requested(:put, "#{CONTACTS}/42") do |request|
           body = JSON.parse(request.body)
@@ -130,33 +129,6 @@ module Giveluv
         assert_includes error.message, "Invalid phone."
       end
 
-      def test_activating_resubscribes_then_swaps_the_tags
-        calls = []
-        stub_request(:put, "#{CONTACTS}/42").to_return { record_call(calls, :subscribe) }
-        stub_request(:post, "#{CONTACTS}/42/tags/add").to_return { record_call(calls, :add_tag) }
-        stub_request(:post, "#{CONTACTS}/42/tags/remove").to_return { record_call(calls, :remove_tag) }
-
-        @client.activate_contact(build_contact(id: "42"), add_tag: "giveluv-active", remove_tag: "giveluv-inactive")
-
-        assert_equal %i[subscribe add_tag remove_tag], calls
-        assert_requested :put, "#{CONTACTS}/42", body: {
-          first_name: "Pat", last_name: "Adopter", email_opt_in: true, address_subscription: true
-        }
-        assert_requested :post, "#{CONTACTS}/42/tags/add", body: { tags: ["giveluv-active"] }
-        assert_requested :post, "#{CONTACTS}/42/tags/remove", body: { tags: ["giveluv-inactive"] }
-      end
-
-      def test_a_failed_resubscribe_leaves_the_tags_alone
-        stub_request(:put, "#{CONTACTS}/42").to_return(json_response({ "message" => "Nope" }, status: 422))
-
-        assert_raises(APIError) do
-          @client.activate_contact(build_contact(id: "42"), add_tag: "giveluv-active", remove_tag: "giveluv-inactive")
-        end
-
-        assert_not_requested :post, "#{CONTACTS}/42/tags/add"
-        assert_not_requested :post, "#{CONTACTS}/42/tags/remove"
-      end
-
       private
 
       def stub_page(number, records, next_page:)
@@ -170,11 +142,6 @@ module Giveluv
         { "id" => number, "first_name" => "Pat", "last_name" => "Adopter",
           "primary_email" => "contact#{number}@example.com", "emails" => [], "tags" => [],
           "is_email_subscribed" => true }
-      end
-
-      def record_call(calls, name)
-        calls << name
-        json_response(record(42))
       end
     end
   end

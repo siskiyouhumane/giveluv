@@ -14,7 +14,7 @@ module Giveluv
     ACTIONS = {
       created_active: "Create, subscribed",
       created_inactive: "Create, unsubscribed",
-      activated: "Re-subscribe",
+      updated: "Update",
       existing: "Skip",
       excluded: "Skip",
       invalid_email: "Skip",
@@ -25,8 +25,8 @@ module Giveluv
     REASONS = {
       created_active: "Adopted in the last {months} months",
       created_inactive: "Last adopted more than {months} months ago",
-      activated: "Created unsubscribed earlier; adopted in the last {months} months",
-      existing: "Already in Givebutter",
+      updated: "Already in Givebutter with the tag; phone and address refreshed from Shelterluv",
+      existing: "Already in Givebutter without the tag; left alone",
       excluded: "On the exclusion list",
       invalid_email: "No usable email address",
       duplicate: "Same email as an earlier adopter in this list",
@@ -37,13 +37,20 @@ module Giveluv
     FORMULA_TRIGGER = /\A[=+\-@\t\r]/
 
     # Tells Excel the file is UTF-8, so accented names survive.
-    BYTE_ORDER_MARK = "﻿"
+    BYTE_ORDER_MARK = "\uFEFF"
 
-    attr_reader :months
+    attr_reader :months, :entries
 
-    def initialize(months:)
+    def initialize(months:, entries: [])
       @months = months
-      @entries = []
+      @entries = entries.dup
+    end
+
+    # Adopters type their own details into applications, so a value is never
+    # allowed to reach a spreadsheet as a formula. A leading apostrophe makes
+    # it plain text.
+    def self.safe(value)
+      value.is_a?(String) && value.match?(FORMULA_TRIGGER) ? "'#{value}" : value
     end
 
     # Adds a Sync::Entry.
@@ -54,10 +61,15 @@ module Giveluv
 
     def size = @entries.size
 
+    # A report of the same window holding only, or everything but, the
+    # adopters with these outcomes.
+    def only(*outcomes) = with(@entries.select { |entry| outcomes.include?(entry.outcome) })
+    def except(*outcomes) = with(@entries.reject { |entry| outcomes.include?(entry.outcome) })
+
     def to_csv
       CSV.generate do |csv|
         csv << HEADERS
-        @entries.each { |entry| csv << row(entry).map { |value| safe(value) } }
+        @entries.each { |entry| csv << row(entry).map { |value| self.class.safe(value) } }
       end
     end
 
@@ -92,11 +104,8 @@ module Giveluv
       REASONS.fetch(outcome).sub("{months}", months.to_s)
     end
 
-    # Adopters type their own details into applications, so a value is never
-    # allowed to reach a spreadsheet as a formula. A leading apostrophe makes
-    # it plain text.
-    def safe(value)
-      value.is_a?(String) && value.match?(FORMULA_TRIGGER) ? "'#{value}" : value
+    def with(entries)
+      self.class.new(months: months, entries: entries)
     end
   end
 end

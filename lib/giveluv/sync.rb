@@ -2,7 +2,6 @@
 
 require "date"
 require "logger"
-require "set"
 
 module Giveluv
   # One sync run: read adopters from Shelterluv, decide what each one needs,
@@ -11,21 +10,25 @@ module Giveluv
   # A `:full` sync reads every adopter. An `:incremental` sync reads those who
   # adopted since the previous sync began (minus a day of overlap). Either
   # way, each adopter lands in exactly one of OUTCOMES.
+  #
+  # An adopter whose email is new to Givebutter is created, tagged, and
+  # subscribed or not according to the active window. One whose email matches
+  # a contact carrying the tag is giveluv's to keep current: its phone and
+  # address are refreshed from Shelterluv, but its subscriptions are never
+  # touched again, so someone who unsubscribes stays unsubscribed. A contact
+  # without the tag is left alone entirely.
   class Sync
     MODES = %i[full incremental].freeze
 
-    OUTCOMES = %i[
-      created_active created_inactive activated existing
-      excluded invalid_email duplicate failed
-    ].freeze
+    OUTCOMES = %i[created_active created_inactive updated existing excluded invalid_email duplicate failed].freeze
 
     # Incremental syncs reach back this far past the last run, so an adoption
     # recorded while that run was in flight isn't missed.
     OVERLAP = 24 * 60 * 60
 
-    # What happened to the phone numbers and addresses of created contacts.
-    # These are tallied apart from OUTCOMES: a rejected phone number doesn't
-    # change the fact that the contact was created.
+    # What happened to the phone numbers and addresses of created and updated
+    # contacts. These are tallied apart from OUTCOMES: a rejected phone number
+    # doesn't change the fact that the contact was created.
     DETAILS = %i[phone_added phone_rejected phone_unusable address_added address_rejected].freeze
 
     Failure = Data.define(:person, :error)
@@ -34,16 +37,14 @@ module Giveluv
     # `contact` is the Givebutter contact the adopter's email matched.
     Entry = Data.define(:person, :outcome, :contact)
 
-    Result = Data.define(
-      :mode, :dry_run, :forced, :months, :cutoff, :since, :givebutter_contacts, :counts, :details, :failures
-    ) do
+    Result = Data.define(:mode, :dry_run, :months, :cutoff, :since, :givebutter_contacts, :counts, :details,
+                         :failures) do
       def success? = failures.empty?
       def adopters = counts.values.sum
     end
 
     def initialize(shelterluv:, givebutter:, store:, config:, mode:, exclusions: Exclusions.new,
-                   months: config.active_months, force: false, dry_run: false, report: nil,
-                   logger: Logger.new(nil), clock: Time)
+                   months: config.active_months, dry_run: false, report: nil, logger: Logger.new(nil), clock: Time)
       raise ArgumentError, "mode must be one of #{MODES.join(', ')}" unless MODES.include?(mode)
 
       @shelterluv = shelterluv
@@ -53,7 +54,6 @@ module Giveluv
       @exclusions = exclusions
       @mode = mode
       @months = months
-      @force = force
       @dry_run = dry_run
       @report = report
       @logger = logger
@@ -122,8 +122,8 @@ module Giveluv
     def apply(person, contact)
       if contact.nil?
         create(person)
-      elsif activatable?(person, contact)
-        activate(contact)
+      elsif contact.tagged?(@config.tag)
+        update(person, contact)
       else
         :existing
       end
@@ -133,38 +133,29 @@ module Giveluv
       @recent_ids.nil? || @recent_ids.include?(person.id)
     end
 
-    # --force only touches a contact that giveluv itself created inactive
-    # (the ledger says so) and that still carries the inactive tag (nobody
-    # has since taken it over by hand in Givebutter).
-    def activatable?(person, contact)
-      @force && active?(person) && contact.tagged?(@config.inactive_tag) && @store.inactive?(contact.id)
-    end
-
     def create(person)
       active = active?(person)
-      status = active ? :active : :inactive
-      contact = create_contact(person, active, status) unless @dry_run
-      add_details(person, contact, active)
-      :"created_#{status}"
+      contact = @givebutter.create_contact(person, tags: [@config.tag], subscribed: active) unless @dry_run
+      add_details(person, contact, unsubscribe_mail: !active)
+      active ? :created_active : :created_inactive
     end
 
-    def create_contact(person, active, status)
-      tag = active ? @config.active_tag : @config.inactive_tag
-      contact = @givebutter.create_contact(person, tags: [tag], subscribed: active)
-      @store.record_contact(shelterluv_id: person.id, givebutter_id: contact.id,
-                            email: person.email, status: status, at: @started_at)
-      contact
+    # A contact giveluv manages gets Shelterluv's current phone number and
+    # address. Nothing about its subscriptions is sent.
+    def update(person, contact)
+      add_details(person, contact, unsubscribe_mail: false)
+      :updated
     end
 
-    # The phone number and the address each go in their own request after
-    # the contact exists, so Givebutter rejecting one costs only that detail.
-    def add_details(person, contact, active)
+    # The phone number and the address each go in their own request, so
+    # Givebutter rejecting one costs only that detail.
+    def add_details(person, contact, unsubscribe_mail:)
       add_detail(:phone, person) { @givebutter.add_phone(contact, person) } if person.phone
       @details[:phone_unusable] += 1 if person.phone.nil? && person.raw_phone
       return unless person.address
 
       add_detail(:address, person) do
-        @givebutter.add_address(contact, person, country: @config.country, subscribed: active)
+        @givebutter.add_address(contact, person, country: @config.country, unsubscribe_mail: unsubscribe_mail)
       end
     end
 
@@ -176,14 +167,6 @@ module Giveluv
     rescue APIError => e
       @details[:"#{kind}_rejected"] += 1
       @logger.warn("#{kind} rejected: #{describe(person)}: #{e.message}")
-    end
-
-    def activate(contact)
-      unless @dry_run
-        @givebutter.activate_contact(contact, add_tag: @config.active_tag, remove_tag: @config.inactive_tag)
-        @store.activate(contact.id, at: @started_at)
-      end
-      :activated
     end
 
     def tally(person, outcome)
@@ -201,13 +184,12 @@ module Giveluv
     end
 
     def record_run
-      @store.record_run(mode: @mode, started_at: @started_at, finished_at: @clock.now,
-                        months: @months, forced: @force, counts: @counts)
+      @store.record_run(mode: @mode, started_at: @started_at, finished_at: @clock.now, months: @months, counts: @counts)
     end
 
     def result
-      Result.new(mode: @mode, dry_run: @dry_run, forced: @force, months: @months, cutoff: @cutoff,
-                 since: @since, givebutter_contacts: @directory.size, counts: @counts.dup.freeze,
+      Result.new(mode: @mode, dry_run: @dry_run, months: @months, cutoff: @cutoff, since: @since,
+                 givebutter_contacts: @directory.size, counts: @counts.dup.freeze,
                  details: @details.dup.freeze, failures: @failures.dup.freeze)
     end
   end

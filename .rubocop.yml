@@ -14,13 +14,27 @@ Style/Documentation:
   Exclude:
     - "test/**/*"
 
+# Givebutter's API names these fields address_1 and address_2.
+Naming/VariableNumber:
+  AllowedIdentifiers:
+    - address_1
+    - address_2
+
 Metrics/BlockLength:
   Exclude:
     - "test/**/*"
     - "*.gemspec"
 
+# The CLI is one Thor class made mostly of command descriptions and output
+# formatting; its size and branching come from text, not logic.
 Metrics/ClassLength:
+  Max: 150
+  CountAsOne:
+    - array
+    - hash
+    - heredoc
   Exclude:
+    - "lib/giveluv/cli.rb"
     - "test/**/*"
 
 Metrics/MethodLength:
@@ -29,8 +43,14 @@ Metrics/MethodLength:
     - "test/**/*"
 
 Metrics/AbcSize:
+  Max: 20
   Exclude:
+    - "lib/giveluv/cli.rb"
     - "test/**/*"
+
+# Keyword arguments name themselves, so a long list of them stays readable.
+Metrics/ParameterLists:
+  CountKeywordArgs: false
 
 Minitest/MultipleAssertions:
   Max: 6

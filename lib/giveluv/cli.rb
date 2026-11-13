@@ -8,10 +8,10 @@ module Giveluv
   # The `giveluv` command.
   class CLI < Thor
     LABELS = {
-      created_active: "Created active",
-      created_inactive: "Created inactive",
-      activated: "Activated",
-      existing: "Already in Givebutter",
+      created_active: "Created subscribed",
+      created_inactive: "Created unsubscribed",
+      updated: "Updated (tagged)",
+      existing: "Left alone (untagged)",
       excluded: "Excluded",
       invalid_email: "No usable email",
       duplicate: "Duplicate email",
@@ -19,10 +19,10 @@ module Giveluv
     }.freeze
 
     DETAIL_LABELS = {
-      phone_added: "Phones added",
+      phone_added: "Phones set",
       phone_rejected: "Phones rejected",
       phone_unusable: "Phones unusable",
-      address_added: "Addresses added",
+      address_added: "Addresses set",
       address_rejected: "Addresses rejected"
     }.freeze
 
@@ -32,41 +32,63 @@ module Giveluv
 
     def self.exit_on_failure? = true
 
-    def self.sync_options
+    def self.months_option
       method_option :months, type: :numeric, banner: "N",
                              desc: "Adopters who last adopted more than N months ago are created inactive " \
                                    "(default: active_months in the config file, or 24)"
+    end
+
+    def self.verbose_option
+      method_option :verbose, type: :boolean, desc: "Log each adopter as it is processed"
+    end
+
+    def self.sync_options
+      months_option
       method_option :dry_run, type: :boolean, aliases: "-n",
                               desc: "Summarize what would happen without changing Givebutter or the database"
+      report_options
+      verbose_option
+    end
+
+    def self.report_options
       method_option :report, type: :string, banner: "FILE",
                              desc: "Like --dry-run, and also write a CSV to FILE listing every adopter " \
                                    "and what the sync would do with them"
-      method_option :verbose, type: :boolean,
-                              desc: "Log each adopter as it is processed"
+      method_option :import, type: :string, banner: "FILE",
+                             desc: "Like --dry-run, and also write the contacts the sync would create to FILE " \
+                                   "as a CSV for Givebutter's contact importer; --report then lists only " \
+                                   "the adopters left out of it"
+      emails_only_option
+    end
+
+    def self.emails_only_option
+      method_option :emails_only, type: :boolean,
+                                  desc: "Leave phone numbers and addresses out of the --import file, so names " \
+                                        "and emails can be loaded now and the rest synced later"
     end
 
     desc "full", "Sync every Shelterluv adopter into Givebutter"
     long_desc <<~DESC
-      Reads every adopter from Shelterluv and every contact from Givebutter, then creates a Givebutter
-      contact for each adopter whose email address isn't there yet.
+      Reads every adopter from Shelterluv and every contact from Givebutter, then creates a tagged
+      Givebutter contact for each adopter whose email address isn't there yet.
 
-      Adopters who adopted within the last --months months are created subscribed and tagged active.
-      Older adopters are created unsubscribed and tagged inactive, so they exist in Givebutter but
-      stay out of appeals. Adopters already in Givebutter are left alone.
+      Adopters who adopted within the last --months months are created subscribed. Older adopters are
+      created unsubscribed, so they exist in Givebutter but stay out of appeals.
 
       Each contact is created with a name and email. Its phone number and postal address are then
-      added one at a time, so a value Givebutter rejects costs only that detail.
+      set one at a time, so a value Givebutter rejects costs only that detail.
+
+      An adopter whose email matches a contact already carrying the tag has that contact's phone and
+      address refreshed from Shelterluv; its subscriptions are never touched. A contact without the
+      tag is left alone entirely.
 
       With --report FILE, nothing is changed. Instead a CSV is written listing every adopter and what
       the sync would do with them, for review before a real run.
-
-      With --force, contacts that giveluv previously created as inactive are re-subscribed and tagged
-      active when the adopter now falls inside the window. Use it after widening --months.
     DESC
     sync_options
-    method_option :force, type: :boolean,
-                          desc: "Activate contacts giveluv created as inactive that now fall inside the window"
-    def full = sync(:full)
+    def full
+      sync(:full) { |config| api_clients(config) }
+    end
 
     desc "incremental", "Sync Shelterluv adopters since the previous sync"
     long_desc <<~DESC
@@ -77,7 +99,44 @@ module Giveluv
       `giveluv full` picks those up.
     DESC
     sync_options
-    def incremental = sync(:incremental)
+    def incremental
+      sync(:incremental) { |config| api_clients(config) }
+    end
+
+    desc "review [REPORT.csv]", "Preview a full sync from exported files instead of the APIs"
+    long_desc <<~DESC
+      Works like `giveluv full --report`, but reads the adopters from a Shelterluv custom report and
+      the contacts from Givebutter's exports, so no API keys are needed. Nothing is changed.
+
+      The Shelterluv report (.xlsx or .csv) must have Person ID, Name, Primary Email and Date Created
+      columns; Street Address 1, Street Address 2, City, State, Zip and Primary Phone are used when
+      present. Shelterluv doesn't export an adoption date, so the date the person was added decides
+      which adopters fall inside the --months window.
+
+      Givebutter exports people and companies separately; pass both files to --givebutter.
+
+      With REPORT.csv, a CSV listing every adopter and what the sync would do is written there.
+      Without it, only the summary is printed.
+
+      With --import FILE, the contacts the sync would create are written to FILE in the format of
+      Givebutter's contact importer, ready to upload, and REPORT.csv lists only the adopters left
+      out of it and why.
+    DESC
+    method_option :shelterluv, type: :string, required: true, banner: "FILE",
+                               desc: "Shelterluv custom report of adopters (.xlsx or .csv)"
+    method_option :givebutter, type: :array, required: true, banner: "FILE...",
+                               desc: "Givebutter contact exports (.csv): the contacts file and the companies file"
+    method_option :import, type: :string, banner: "FILE",
+                           desc: "Write the contacts the sync would create to FILE as a CSV for Givebutter's " \
+                                 "contact importer; REPORT.csv then lists only the adopters left out of it"
+    emails_only_option
+    months_option
+    verbose_option
+    def review(report_file = nil)
+      sync(:full, title: "Review from exported files", report_path: report_file, dry_run: true) do
+        [Shelterluv::Export.load(options[:shelterluv]), Givebutter::Export.load(*options[:givebutter])]
+      end
+    end
 
     desc "init", "Create the config file and the exclusion list"
     def init
@@ -88,11 +147,7 @@ module Giveluv
 
     desc "status", "Show the last sync and where giveluv keeps its files"
     def status
-      Store.open(paths.database_file) do |store|
-        say "Last sync    #{describe_run(store.last_run)}"
-        counts = store.contact_counts
-        say "Created      #{number(counts['active'])} active, #{number(counts['inactive'])} inactive"
-      end
+      Store.open(paths.database_file) { |store| say "Last sync    #{describe_run(store.last_run)}" }
       say "Config       #{paths.config_file}#{' (missing)' unless File.exist?(paths.config_file)}"
       excluded = Exclusions.load(paths.exclusions_file).size
       say "Exclusions   #{paths.exclusions_file} (#{count(excluded, 'address', 'addresses')})"
@@ -106,12 +161,21 @@ module Giveluv
 
     private
 
-    def sync(mode)
+    # Runs one sync. The block is given the config and returns the Shelterluv
+    # and Givebutter sources to read from, so the API clients are only built,
+    # and their keys only required, when they are going to be used.
+    def sync(mode, title: "#{mode.to_s.capitalize} sync", report_path: options[:report],
+             dry_run: options[:dry_run] == true)
       config = load_config
-      report = build_report(config)
-      result = Store.open(paths.database_file) { |store| build_sync(mode, config, store, report).call }
-      summarize(result)
-      write_report(report)
+      outputs = { report: report_path, import: options[:import] }.compact.transform_values { |path| expand(path) }
+      report = outputs.empty? ? nil : Report.new(months: months(config))
+      shelterluv, givebutter = yield config
+      result = Store.open(paths.database_file) do |store|
+        build_sync(mode, config, store, shelterluv: shelterluv, givebutter: givebutter,
+                                        report: report, dry_run: dry_run || !report.nil?).call
+      end
+      summarize(result, title)
+      write_outputs(report, outputs, config)
       return if result.success?
 
       raise Thor::Error, "#{count(result.failures.size, 'adopter', 'adopters')} failed; see the warnings above."
@@ -119,39 +183,47 @@ module Giveluv
       raise Thor::Error, e.message
     end
 
-    def build_sync(mode, config, store, report)
+    def api_clients(config)
+      [
+        Shelterluv::Client.new(api_key: config.shelterluv_api_key, base_url: config.shelterluv_url),
+        Givebutter::Client.new(api_key: config.givebutter_api_key, base_url: config.givebutter_url)
+      ]
+    end
+
+    def build_sync(mode, config, store, shelterluv:, givebutter:, report:, dry_run:)
       Sync.new(
-        shelterluv: Shelterluv::Client.new(api_key: config.shelterluv_api_key, base_url: config.shelterluv_url),
-        givebutter: Givebutter::Client.new(api_key: config.givebutter_api_key, base_url: config.givebutter_url),
-        store: store, config: config, mode: mode,
+        shelterluv: shelterluv, givebutter: givebutter, store: store, config: config, mode: mode,
         exclusions: Exclusions.load(paths.exclusions_file),
-        months: months(config), force: options[:force] == true,
-        dry_run: options[:dry_run] == true || !report.nil?, report: report,
-        logger: logger
+        months: months(config), dry_run: dry_run, report: report, logger: logger
       )
     end
 
-    # A report is only built when --report names a file, and the file's
-    # folder is checked up front rather than after the whole sync has run.
-    def build_report(config)
-      return nil if report_path.nil?
+    # Output files are checked for a folder up front rather than after the
+    # whole sync has run.
+    def expand(path)
+      path = File.expand_path(path)
+      folder = File.dirname(path)
+      raise Thor::Error, "Can't write to #{folder}: no such folder" unless File.directory?(folder)
 
-      folder = File.dirname(report_path)
-      raise Thor::Error, "--report: no such folder #{folder}" unless File.directory?(folder)
-
-      Report.new(months: months(config))
+      path
     end
 
-    def write_report(report)
+    # Writes the import file, if asked for, and the report, if asked for. When
+    # both are written, the report leaves out the adopters in the import file.
+    def write_outputs(report, outputs, config)
       return if report.nil?
 
-      report.write(report_path)
       say ""
-      say "Report written to #{report_path} (#{count(report.size, 'adopter', 'adopters')})"
-    end
+      if outputs[:import]
+        import = Givebutter::ImportFile.new(report.entries, config: config, details: options[:emails_only] != true)
+        import.write(outputs[:import])
+        say "Import file written to #{outputs[:import]} (#{count(import.size, 'contact', 'contacts')})"
+        report = report.except(*Givebutter::ImportFile::OUTCOMES)
+      end
+      return unless outputs[:report]
 
-    def report_path
-      options[:report] && File.expand_path(options[:report])
+      report.write(outputs[:report])
+      say "Report written to #{outputs[:report]} (#{count(report.size, 'adopter', 'adopters')})"
     end
 
     def load_config
@@ -186,8 +258,8 @@ module Giveluv
       end
     end
 
-    def summarize(result)
-      say headline(result)
+    def summarize(result, title)
+      say headline(result, title)
       say "  Active window    #{result.months} months (adopted since #{result.cutoff.strftime('%Y-%m-%d')})"
       say "  Givebutter       #{number(result.givebutter_contacts)} contacts"
       say "  Shelterluv       #{number(result.adopters)} adopters#{since(result)}"
@@ -203,11 +275,8 @@ module Giveluv
       end
     end
 
-    def headline(result)
-      notes = []
-      notes << "forced" if result.forced
-      notes << "dry run, nothing was changed" if result.dry_run
-      "#{result.mode.to_s.capitalize} sync#{" (#{notes.join('; ')})" unless notes.empty?}"
+    def headline(result, title)
+      result.dry_run ? "#{title} (dry run, nothing was changed)" : title
     end
 
     def since(result)
@@ -217,8 +286,7 @@ module Giveluv
     def describe_run(run)
       return "never" if run.nil?
 
-      "#{run.mode}, #{run.started_at.getutc.strftime('%Y-%m-%d %H:%M UTC')}, #{run.months}-month window" \
-        "#{', forced' if run.forced}"
+      "#{run.mode}, #{run.started_at.getutc.strftime('%Y-%m-%d %H:%M UTC')}, #{run.months}-month window"
     end
 
     def count(value, singular, plural)

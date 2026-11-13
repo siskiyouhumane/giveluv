@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "set"
-
 module Giveluv
   # The hand-edited list of email addresses giveluv must leave alone.
   #

@@ -11,6 +11,7 @@ require "webmock/minitest"
 
 require_relative "support/builders"
 require_relative "support/fakes"
+require_relative "support/xlsx"
 
 WebMock.disable_net_connect!
 

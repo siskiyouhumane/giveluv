@@ -27,16 +27,14 @@ module Giveluv
     # Stands in for Givebutter::Client, recording every write it is asked to make.
     class FakeGivebutter
       Creation = Data.define(:person, :tags, :subscribed)
-      Activation = Data.define(:contact, :add_tag, :remove_tag)
       Phone = Data.define(:contact_id, :person)
-      Address = Data.define(:contact_id, :person, :country, :subscribed)
+      Address = Data.define(:contact_id, :person, :country, :unsubscribe_mail)
 
-      attr_reader :creations, :activations, :phones, :addresses, :calls
+      attr_reader :creations, :phones, :addresses, :calls
 
       def initialize(contacts = [])
         @contacts = contacts
         @creations = []
-        @activations = []
         @phones = []
         @addresses = []
         @calls = []
@@ -66,14 +64,10 @@ module Giveluv
         nil
       end
 
-      def add_address(contact, person, country:, subscribed:)
+      def add_address(contact, person, country:, unsubscribe_mail: false)
         attempt(:address, person)
-        @addresses << Address.new(contact_id: contact.id, person: person, country: country, subscribed: subscribed)
-        nil
-      end
-
-      def activate_contact(contact, add_tag:, remove_tag:)
-        @activations << Activation.new(contact: contact, add_tag: add_tag, remove_tag: remove_tag)
+        @addresses << Address.new(contact_id: contact.id, person: person, country: country,
+                                  unsubscribe_mail: unsubscribe_mail)
         nil
       end
 

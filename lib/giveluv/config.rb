@@ -8,8 +8,7 @@ module Giveluv
   class Config
     DEFAULTS = {
       "active_months" => 24,
-      "active_tag" => "giveluv-active",
-      "inactive_tag" => "giveluv-inactive",
+      "tag" => "giveluv",
       "country" => "US",
       "shelterluv_url" => "https://new.shelterluv.com/api/v1/",
       "givebutter_url" => "https://api.givebutter.com/v1/"
@@ -30,12 +29,12 @@ module Giveluv
       givebutter_api_key:
 
       # Adopters whose latest adoption is older than this many months are
-      # created in Givebutter unsubscribed and tagged inactive.
+      # created in Givebutter unsubscribed, so they stay out of appeals.
       active_months: 24
 
-      # Tags giveluv applies to the contacts it creates.
-      active_tag: giveluv-active
-      inactive_tag: giveluv-inactive
+      # The tag giveluv puts on the contacts it creates. A contact carrying it
+      # has its phone and address kept current from Shelterluv on every sync.
+      tag: giveluv
 
       # Shelterluv addresses carry no country, so this one is sent to Givebutter.
       country: US
@@ -69,8 +68,7 @@ module Giveluv
     def givebutter_api_key = api_key("givebutter_api_key")
     def shelterluv_url = @settings.fetch("shelterluv_url")
     def givebutter_url = @settings.fetch("givebutter_url")
-    def active_tag = @settings.fetch("active_tag").to_s
-    def inactive_tag = @settings.fetch("inactive_tag").to_s
+    def tag = @settings.fetch("tag").to_s
     def country = @settings.fetch("country").to_s
 
     def active_months

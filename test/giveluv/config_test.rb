@@ -56,29 +56,27 @@ module Giveluv
       config = Config.new
 
       assert_equal 24, config.active_months
-      assert_equal "giveluv-active", config.active_tag
-      assert_equal "giveluv-inactive", config.inactive_tag
+      assert_equal "giveluv", config.tag
       assert_equal "US", config.country
       assert_equal "https://new.shelterluv.com/api/v1/", config.shelterluv_url
       assert_equal "https://api.givebutter.com/v1/", config.givebutter_url
     end
 
     def test_the_file_overrides_defaults
-      write_config("active_months: 36\nactive_tag: Adopter\ninactive_tag: Lapsed adopter\ncountry: CA\n")
+      write_config("active_months: 36\ntag: Adopter\ncountry: CA\n")
       config = Config.load(@path, env: {})
 
       assert_equal "CA", config.country
       assert_equal 36, config.active_months
-      assert_equal "Adopter", config.active_tag
-      assert_equal "Lapsed adopter", config.inactive_tag
+      assert_equal "Adopter", config.tag
     end
 
     def test_settings_left_blank_in_the_file_keep_their_defaults
-      write_config("active_months:\nactive_tag:\n")
+      write_config("active_months:\ntag:\n")
       config = Config.load(@path, env: {})
 
       assert_equal 24, config.active_months
-      assert_equal "giveluv-active", config.active_tag
+      assert_equal "giveluv", config.tag
     end
 
     def test_active_months_must_be_a_positive_whole_number
@@ -107,7 +105,7 @@ module Giveluv
       config = Config.load(@path, env: {})
 
       assert_equal 24, config.active_months
-      assert_equal "giveluv-inactive", config.inactive_tag
+      assert_equal "giveluv", config.tag
       assert_equal "US", config.country
       assert_raises(ConfigError) { config.givebutter_api_key }
     end
@@ -116,9 +114,11 @@ module Giveluv
       write_config("active_months: 24\n")
 
       File.chmod(0o644, @path)
+
       assert_predicate Config.load(@path, env: {}), :world_readable?
 
       File.chmod(0o600, @path)
+
       refute_predicate Config.load(@path, env: {}), :world_readable?
     end
 

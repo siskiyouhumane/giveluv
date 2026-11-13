@@ -7,6 +7,9 @@ module Giveluv
   # A config file is missing, unreadable, or lacks a required setting.
   class ConfigError < Error; end
 
+  # An exported file is missing, unreadable, or lacks a needed column.
+  class ExportError < Error; end
+
   # An incremental sync was requested before any sync has succeeded.
   class NoPreviousSyncError < Error
     def initialize(message = "No previous sync on record. Run `giveluv full` first.")
