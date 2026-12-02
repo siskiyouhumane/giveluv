@@ -547,7 +547,7 @@ module Giveluv
 
     # -- applying a reviewed conflict report -------------------------------
 
-    def test_apply_replaces_the_phone_when_the_contact_still_matches_the_report
+    def test_apply_adds_the_phone_and_keeps_the_old_ones_when_the_contact_still_matches_the_report
       stub_contact(50, phones: ["+15305550199"])
       stub_request(:put, "#{CONTACTS}/50").to_return(json_response({}))
       path = write_conflicts([conflict_row(phone: "(530) 555-0100", givebutter_phone: "(530) 555-0199")])
@@ -557,10 +557,10 @@ module Giveluv
       assert_empty err
       assert_match(/Apply conflict report\n\s+Rows\s+1\n/, out)
       assert_match(/Applied\s+1$/, out)
-      assert_match(/Phones replaced\s+1$/, out)
+      assert_match(/Phones added \(old ones kept\)\s+1$/, out)
       assert_requested :put, "#{CONTACTS}/50", body: {
         "first_name" => "Pat", "last_name" => "Adopter",
-        "phones" => [{ "value" => "+15305550100", "is_primary" => true }], "remove_phones" => ["+15305550199"]
+        "phones" => [{ "value" => "+15305550100", "is_primary" => true }]
       }
       refute_path_exists File.join(@home, "conflicts-remaining.csv")
     end
@@ -589,7 +589,7 @@ module Giveluv
       out, = giveluv("apply", path, "--dry-run")
 
       assert_includes out, "Apply conflict report (dry run, nothing was changed)"
-      assert_match(/Phones replaced\s+1$/, out)
+      assert_match(/Phones added \(old ones kept\)\s+1$/, out)
       assert_not_requested :put, /givebutter/
     end
 

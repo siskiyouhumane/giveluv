@@ -25,6 +25,18 @@ module Giveluv
                    rows.drop(1)
     end
 
+    def test_a_nearly_duplicate_address_is_listed_with_a_note_saying_so
+      person = build_person(id: "24617235", address: build_address)
+      contact = build_contact(id: "501", addresses: [build_givebutter_address(line2: "Apt 4")])
+      entries = [entry(person, contact, Changes.new(tags: [], emails: [], phone: :none, address: :near))]
+
+      row = CSV.parse(Conflicts.from_entries(entries).to_csv, headers: true).first
+
+      assert_equal "12 Main St", row["New street"]
+      assert_equal "12 Main St, Apt 4, Yreka, CA, 96097", row["Givebutter address"]
+      assert_equal Conflicts::NEAR_NOTE, row["Note"]
+    end
+
     def test_a_contacts_several_phones_and_addresses_are_listed_together
       contact = build_contact(phones: ["+15305550199", "garbage"],
                               addresses: [build_givebutter_address(line2: "Apt 2"),
@@ -33,6 +45,12 @@ module Giveluv
       assert_equal "(530) 555-0199, garbage", Conflicts.phones(contact)
       assert_equal "12 Main St, Apt 2, Yreka, CA, 96097, 9 Elm St, Yreka, CA", Conflicts.addresses(contact)
       assert_nil Conflicts.phones(build_contact)
+    end
+
+    def test_a_line_break_inside_an_address_is_flattened_so_a_row_stays_on_one_line
+      contact = build_contact(addresses: [build_givebutter_address(line1: "1934 S Old Stage Road\n9", zip: nil)])
+
+      assert_equal "1934 S Old Stage Road 9, Yreka, CA", Conflicts.addresses(contact)
     end
 
     def test_reads_an_edited_report_back_dropping_blanks_and_the_formula_guard

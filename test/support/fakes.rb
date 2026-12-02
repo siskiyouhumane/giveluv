@@ -34,12 +34,8 @@ module Giveluv
     class FakeGivebutter
       Creation = Data.define(:person, :tags, :emails)
       Tagging = Data.define(:contact_id, :tags)
-      Phone = Data.define(:contact_id, :number, :names, :texting_off, :replace) do
-        def initialize(contact_id:, number:, names:, texting_off:, replace: false) = super
-      end
-      Address = Data.define(:contact_id, :address, :names, :country, :replace) do
-        def initialize(contact_id:, address:, names:, country:, replace: false) = super
-      end
+      Phone = Data.define(:contact_id, :number, :names, :texting_off)
+      Address = Data.define(:contact_id, :address, :names, :country)
       Transaction = Data.define(:contact_id, :gift, :campaign)
 
       # `gifts` are the transactions created through this fake.
@@ -102,17 +98,15 @@ module Giveluv
         nil
       end
 
-      def set_phone(contact, number, names:, texting_off: false, replace: false)
+      def set_phone(contact, number, names:, texting_off: false)
         attempt(:phone, contact.emails.first)
-        @phones << Phone.new(contact_id: contact.id, number: number, names: names, texting_off: texting_off,
-                             replace: replace)
+        @phones << Phone.new(contact_id: contact.id, number: number, names: names, texting_off: texting_off)
         nil
       end
 
-      def set_address(contact, address, names:, country:, replace: false)
+      def set_address(contact, address, names:, country:)
         attempt(:address, contact.emails.first)
-        @addresses << Address.new(contact_id: contact.id, address: address, names: names, country: country,
-                                  replace: replace)
+        @addresses << Address.new(contact_id: contact.id, address: address, names: names, country: country)
         nil
       end
 

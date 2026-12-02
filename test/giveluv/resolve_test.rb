@@ -22,9 +22,9 @@ module Giveluv
 
       assert_equal({ applied: 1, remaining: 0, blank: 0 }, result.counts)
       assert_equal [FakeGivebutter::Phone.new(contact_id: "501", number: "+15305550100", names: %w[Chris Donor],
-                                              texting_off: false, replace: true)], givebutter.phones
+                                              texting_off: false)], givebutter.phones
       assert_equal [FakeGivebutter::Address.new(contact_id: "501", address: build_address, names: %w[Chris Donor],
-                                                country: "US", replace: true)], givebutter.addresses
+                                                country: "US")], givebutter.addresses
       assert_equal details(phone_applied: 1, address_applied: 1), result.details
       assert_predicate result.remaining, :empty?
     end

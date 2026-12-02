@@ -43,6 +43,17 @@ module Giveluv
       assert_predicate changes, :conflict?
     end
 
+    def test_a_contact_with_nearly_the_same_address_keeps_it_and_is_a_conflict_to_look_at
+      contact = build_contact(phones: ["+15305550100"],
+                              addresses: [build_givebutter_address(line1: "12 Main St.", line2: "Apt 4")])
+
+      changes = Changes.plan(@person, contact, tags: [], emails: [])
+
+      assert_equal Changes.new(tags: [], emails: [], phone: :present, address: :near), changes
+      refute_predicate changes, :any?
+      assert_predicate changes, :conflict?
+    end
+
     def test_a_company_is_never_given_a_phone_or_address_and_is_no_conflict
       company = build_contact(type: "company", phones: ["+15305550199"])
 

@@ -268,6 +268,19 @@ module Giveluv
       assert_equal details(phone_conflict: 1, address_conflict: 1), result.details
     end
 
+    def test_a_contact_with_nearly_the_same_address_keeps_it_and_the_difference_is_counted_apart
+      contact = build_contact(id: "501", emails: ["pat@example.com"], phones: ["+15305550100"],
+                              addresses: [build_givebutter_address(line1: "12 Main Street Apt 4")])
+      givebutter([contact])
+      adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
+
+      result = sync
+
+      assert_empty givebutter.calls
+      assert_equal details(phone_present: 1, address_near: 1), result.details
+      assert_equal 1, result.conflicts.size
+    end
+
     def test_a_contact_with_only_a_phone_number_gets_just_the_address
       givebutter([build_contact(id: "501", emails: ["pat@example.com"], phones: ["+15305550199"])])
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)

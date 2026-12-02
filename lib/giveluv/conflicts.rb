@@ -57,12 +57,16 @@ module Giveluv
       new(entries.select { |entry| entry.changes&.conflict? }.map { |entry| conflict(entry) })
     end
 
+    # The note on a row whose address is nearly one the contact has already.
+    NEAR_NOTE = "Nearly the same as an address the contact has; delete this row unless the new one is a correction"
+
     def self.conflict(entry)
       person = entry.person
+      address = entry.changes.address
       Conflict.new(email: person.email, first_name: person.first_name, last_name: person.last_name,
                    source_id: person.id, phone: entry.changes.phone == :conflict ? Phone.display(person.phone) : nil,
-                   **address_fields(entry.changes.address == :conflict ? person.address : nil),
-                   **contact_fields(entry.contact))
+                   **address_fields(%i[conflict near].include?(address) ? person.address : nil),
+                   note: address == :near ? NEAR_NOTE : nil, **contact_fields(entry.contact))
     end
 
     def self.address_fields(address)
@@ -86,8 +90,10 @@ module Giveluv
       list(contact.addresses.map { |a| [a.line1, a.line2, a.city, a.state, a.zip].compact.join(", ") })
     end
 
+    # Line breaks inside a value, which Givebutter lets into an address, are
+    # squeezed to spaces so every row of the report is one line in an editor.
     def self.list(items)
-      items.empty? ? nil : items.join(", ")
+      items.empty? ? nil : items.join(", ").gsub(/\s*[\r\n]+\s*/, " ")
     end
 
     # Reads a conflict report back, however edited. A leading apostrophe,

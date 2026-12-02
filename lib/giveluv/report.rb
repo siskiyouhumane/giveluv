@@ -44,6 +44,7 @@ module Giveluv
       add: "Add",
       present: "Givebutter has it already",
       conflict: "Differs; see the conflict report",
+      near: "Nearly the same; see the conflict report",
       unusable: "Not usable",
       skipped: "Not added to a company",
       none: nil

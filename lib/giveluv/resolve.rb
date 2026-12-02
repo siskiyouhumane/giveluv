@@ -4,8 +4,9 @@ require "logger"
 
 module Giveluv
   # Applies a reviewed conflict report: for each row, the phone number and
-  # the address the reviewer left in it replace the contact's, but only if
-  # the contact still holds what the report said it did. A contact that has
+  # the address the reviewer left in it are added to the contact as its
+  # primary ones, keeping the old, but only if the contact still holds what
+  # the report said it did. A contact that has
   # changed since, a value that can't be used, and a contact Givebutter
   # rejects are all left as they are and written to a fresh conflict report,
   # with a note saying why and the contact's current details, so the
@@ -84,7 +85,7 @@ module Giveluv
       return detail(:phone, :unusable, "The new phone number can't be read") if number.nil?
       return stale(:phone, "phone number") if Conflicts.phones(contact) != conflict.givebutter_phone
 
-      write(:phone, conflict) { @givebutter.set_phone(contact, number, names: names, replace: true) }
+      write(:phone, conflict) { @givebutter.set_phone(contact, number, names: names) }
     end
 
     def apply_address(conflict, contact, names)
@@ -95,7 +96,7 @@ module Giveluv
       return stale(:address, "address") if Conflicts.addresses(contact) != conflict.givebutter_address
 
       write(:address, conflict) do
-        @givebutter.set_address(contact, address, names: names, country: @config.country, replace: true)
+        @givebutter.set_address(contact, address, names: names, country: @config.country)
       end
     end
 

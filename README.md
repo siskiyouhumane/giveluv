@@ -105,7 +105,7 @@ giveluv mightycause Donations.csv --tag GT2026 --report review.csv
 giveluv mightycause Donations.csv --tag GT2026
                                    # load the donors and their gifts, and write Donations-conflicts.csv
 giveluv apply Donations-conflicts.csv
-                                   # after reviewing it: replace the phones and addresses it keeps
+                                   # after reviewing it: put the phones and addresses it keeps on the contacts
 ```
 
 | Option | Commands | Effect |
@@ -268,7 +268,17 @@ the one on their Givebutter contact. Neither run touches it; instead
 to the input (or wherever `--conflicts FILE` says), on a dry run as much as
 a real one. A sync writes one too when given `--conflicts`. The same place
 or number spelled differently ("Mount Shasta" and "Mt. Shasta", "Street" and
-"St", "(530) 555-0100" and "530-555-0100") is no conflict.
+"St", "Highway 97" and "US-97", "(530) 555-0100" and "530-555-0100") is no
+conflict.
+
+An address that is *nearly* one the contact has is listed, but flagged in
+the **Note** column as nearly the same, so the row can be deleted at a
+glance: a town or street mistyped by a letter or two ("McArthur" and
+"McArthhur"), a house number off by one digit, a street type, unit or ZIP
+present on one side and missing on the other. These are almost always one
+address typed twice; keep the row only when the new one is a correction.
+The review report says "Nearly the same" in its Address change column, and
+the summary counts them apart from true differences.
 
 One row per contact:
 
@@ -281,7 +291,7 @@ One row per contact:
 | New street, New unit, New city, New state, New ZIP | The file's address, when it differs |
 | Givebutter address | The address or addresses the contact holds now |
 | Source ID | The donation's tracking number |
-| Note | Blank; `apply` writes here why a row wasn't applied |
+| Note | Flags a nearly-duplicate address; `apply` writes here why a row wasn't applied |
 
 Go through the file in a spreadsheet. Delete the rows that shouldn't change.
 Blank **New phone** or **New street** to keep one detail and change the
@@ -294,9 +304,9 @@ giveluv apply ~/Downloads/Donations_2026-12-02-conflicts.csv
 
 For each row, `apply` reads the contact from Givebutter and checks that its
 phone numbers (for a new phone) or addresses (for a new address) still read
-as the report's Givebutter columns say. If so, the new value replaces them:
-Givebutter is sent the new phone or address and told to remove the old
-ones, so a contact with two numbers ends up with one. A row is held back,
+as the report's Givebutter columns say. If so, the new phone or address is
+added to the contact as its primary one, and the old ones are kept: nothing
+is ever removed from Givebutter. A row is held back,
 untouched, when the contact has changed since the report, when the new
 phone can't be read or the new address has no city, state or ZIP, when the
 contact is a company or has gone, or when Givebutter rejects the change.
@@ -308,11 +318,11 @@ was applied is blanked in it so only what is left gets done.
 `apply` exits non-zero only when Givebutter rejected a change. With
 `--dry-run` every check is made and nothing is changed or written.
 
-**Check the first real `apply` in Givebutter.** A replacement sends the new
-phone number or address together with `remove_phones` or
-`remove_address_ids` for the old ones, which Givebutter's API documents but
-doesn't describe. Look at one replaced contact to confirm the old value is
-gone and the new one is primary.
+Givebutter's API lists a contact's addresses without ids, so its
+`remove_address_ids` can't name them and the old address can't be removed;
+it stays on the contact, no longer primary. That is why near-duplicates are
+flagged in the report: an address applied over a near-duplicate leaves two
+spellings of one place on the contact.
 
 ### Reviewing before a real run
 
@@ -458,8 +468,11 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
   touches an existing contact's subscriptions.
 - **Givebutter wins.** A contact with a phone number or address keeps it;
   the source's is not added alongside, even when it differs. Only
-  `giveluv apply`, fed a conflict report a person has gone through, replaces
+  `giveluv apply`, fed a conflict report a person has gone through, changes
   anything, and only a phone number or address.
+- **Phone numbers and addresses are only ever added.** No command removes
+  either from a contact. `apply` adds the reviewed number or address as the
+  primary and leaves the old ones on the contact.
 - **Corrections are invisible to `incremental`.** Shelterluv's feed filters
   people by when they were added, or adopted, not by when the record changed.
   Run `giveluv full` now and then to pick up corrections.

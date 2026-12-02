@@ -42,7 +42,8 @@ module Giveluv
     # contacts touched. These are tallied apart from OUTCOMES: a rejected
     # phone number doesn't change the fact that the contact was created.
     DETAILS = %i[tags_added tags_rejected emails_added phone_added phone_present phone_conflict phone_rejected
-                 phone_unusable address_added address_present address_conflict address_rejected].freeze
+                 phone_unusable address_added address_present address_conflict address_near
+                 address_rejected].freeze
 
     # How a person's id is labelled in the log: a Shelterluv id, or the
     # tracking number of a donation in an imported file.
@@ -240,7 +241,7 @@ module Giveluv
 
       case change
       when :add then add_detail(kind, person, &)
-      when :present, :conflict, :unusable then @details[:"#{kind}_#{change}"] += 1
+      when :present, :conflict, :near, :unusable then @details[:"#{kind}_#{change}"] += 1
       end
     end
 

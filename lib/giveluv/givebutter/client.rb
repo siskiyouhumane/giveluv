@@ -81,28 +81,25 @@ module Giveluv
         nil
       end
 
-      # Sets the phone number of a contact, under `names`, the first and
-      # last name to send. With `texting_off`, text messages are switched
-      # off too, which is only for a contact giveluv has just created: people
-      # gave a number for the adoption, not for texts. With `replace`, as
-      # when a reviewed conflict is applied, the numbers the contact has now
-      # are removed in the same request, so the new one stands alone whatever
-      # Givebutter does with a `phones` list.
-      def set_phone(contact, number, names:, texting_off: false, replace: false)
+      # Adds a phone number to a contact, as its primary, under `names`, the
+      # first and last name to send. With `texting_off`, text messages are
+      # switched off too, which is only for a contact giveluv has just
+      # created: people gave a number for the adoption, not for texts. The
+      # numbers the contact already has are never removed, not even when a
+      # reviewed conflict is applied: a phone number is only ever added.
+      def set_phone(contact, number, names:, texting_off: false)
         fields = { phones: [{ value: number, is_primary: true }] }
         fields[:sms_opt_in] = false if texting_off
-        fields[:remove_phones] = contact.phones if replace && !contact.phones.empty?
         update(contact, names, fields)
       end
 
-      # Sets the postal address of a contact. The mail subscription isn't
-      # mentioned. With `replace`, the addresses the contact has now are
-      # removed in the same request, by id.
-      def set_address(contact, address, names:, country:, replace: false)
+      # Adds a postal address to a contact, as its primary. The mail
+      # subscription isn't mentioned. The addresses the contact already has
+      # stay, no longer primary: Givebutter's API returns a contact's
+      # addresses without ids, so its `remove_address_ids` can't name them.
+      def set_address(contact, address, names:, country:)
         fields = { addresses: [{ address_1: address.street, address_2: address.unit, city: address.city,
                                  state: address.state, zipcode: address.zip, country: country, is_primary: true }] }
-        ids = contact.addresses.filter_map(&:id).map(&:to_i)
-        fields[:remove_address_ids] = ids if replace && !ids.empty?
         update(contact, names, fields)
       end
 

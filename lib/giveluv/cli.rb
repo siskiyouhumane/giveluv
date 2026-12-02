@@ -34,6 +34,7 @@ module Giveluv
       address_added: "Addresses added",
       address_present: "Addresses already there",
       address_conflict: "Addresses differing (conflict report)",
+      address_near: "Addresses nearly the same (conflict report)",
       address_rejected: "Addresses rejected"
     }.freeze
 
@@ -52,11 +53,11 @@ module Giveluv
     }.freeze
 
     APPLY_DETAIL_LABELS = {
-      phone_applied: "Phones replaced",
+      phone_applied: "Phones added (old ones kept)",
       phone_stale: "Phones changed in Givebutter since",
       phone_unusable: "Phones unusable",
       phone_rejected: "Phones rejected",
-      address_applied: "Addresses replaced",
+      address_applied: "Addresses set as primary (old ones kept)",
       address_stale: "Addresses changed in Givebutter since",
       address_unusable: "Addresses unusable",
       address_rejected: "Addresses rejected"
@@ -233,11 +234,11 @@ module Giveluv
     long_desc <<~DESC
       Reads a conflict report, as `giveluv mightycause` or a sync with --conflicts writes it, after
       someone has gone through it, and puts the New phone and New address of each row on the
-      Givebutter contact in place of what it holds. Delete the rows that shouldn't change, blank
-      the New phone or New street of a detail that shouldn't, and correct any value before running
-      this.
+      Givebutter contact, each as the contact's new primary. The old numbers and addresses stay
+      on the contact: nothing is removed. Delete the rows that shouldn't change, blank the New
+      phone or New street of a detail that shouldn't, and correct any value before running this.
 
-      Each contact is read from Givebutter first, and a detail is replaced only if the contact's
+      Each contact is read from Givebutter first, and a detail is changed only if the contact's
       phone numbers or addresses still read as the report's Givebutter columns say. A contact that
       changed since, a value that can't be used, and a change Givebutter rejects are left alone
       and written, with a note and the contact's current details, to a remaining report, named

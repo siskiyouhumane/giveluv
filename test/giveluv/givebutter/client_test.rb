@@ -184,38 +184,27 @@ module Giveluv
                                        internal_note: "Mightycause #24617235: General Fund" }
       end
 
-      def test_replacing_a_phone_number_removes_the_old_ones_in_the_same_request
+      def test_a_phone_number_is_added_without_removing_the_ones_the_contact_has
         stub = stub_request(:put, "#{CONTACTS}/42").to_return(json_response({}))
 
         @client.set_phone(build_contact(id: "42", phones: ["+15305550199", "530-555-0198"]), "+15305550100",
-                          names: %w[Pat Adopter], replace: true)
+                          names: %w[Pat Adopter])
 
         assert_requested stub, body: { first_name: "Pat", last_name: "Adopter",
-                                       phones: [{ value: "+15305550100", is_primary: true }],
-                                       remove_phones: ["+15305550199", "530-555-0198"] }
+                                       phones: [{ value: "+15305550100", is_primary: true }] }
       end
 
-      def test_replacing_an_address_removes_the_old_ones_by_id
+      def test_an_address_is_added_as_primary_without_removing_the_ones_the_contact_has
         stub = stub_request(:put, "#{CONTACTS}/42").to_return(json_response({}))
         old = [build_givebutter_address(id: "7"), build_givebutter_address(id: nil, line1: "9 Elm St")]
 
         @client.set_address(build_contact(id: "42", addresses: old), build_address, names: %w[Pat Adopter],
-                                                                                    country: "US", replace: true)
+                                                                                    country: "US")
 
         assert_requested stub, body: { first_name: "Pat", last_name: "Adopter",
                                        addresses: [{ address_1: "12 Main St", address_2: nil, city: "Yreka",
                                                      state: "CA", zipcode: "96097", country: "US",
-                                                     is_primary: true }],
-                                       remove_address_ids: [7] }
-      end
-
-      def test_replace_sends_nothing_to_remove_when_the_contact_has_nothing
-        stub = stub_request(:put, "#{CONTACTS}/42").to_return(json_response({}))
-
-        @client.set_phone(build_contact(id: "42"), "+15305550100", names: %w[Pat Adopter], replace: true)
-
-        assert_requested stub, body: { first_name: "Pat", last_name: "Adopter",
-                                       phones: [{ value: "+15305550100", is_primary: true }] }
+                                                     is_primary: true }] }
       end
 
       def test_a_rejected_phone_number_raises

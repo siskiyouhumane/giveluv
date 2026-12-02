@@ -4,9 +4,10 @@ module Giveluv
   # What a sync does to one Givebutter contact: the tags it lacks, the further
   # email addresses a new contact gets, and for the phone number and the
   # address, :add (the contact has none), :present (the contact has that very
-  # one), :conflict (the contact has a different one, which it keeps),
-  # :unusable (can't be read), :skipped (a company contact) or :none (the
-  # source has none).
+  # one), :conflict (the contact has a different one, which it keeps), for
+  # an address also :near (the contact has one so alike it is probably the
+  # same place mistyped), :unusable (can't be read), :skipped (a company
+  # contact) or :none (the source has none).
   #
   # Whatever Givebutter already holds is taken as correct: a contact with a
   # phone number keeps it and gets none from the source, however different,
@@ -32,22 +33,24 @@ module Giveluv
     def self.address(person, contact)
       return :none if person.address.nil?
 
-      change(contact, has: contact&.address?, same: -> { contact.address?(person.address) })
+      change(contact, has: contact&.address?, same: -> { contact.address?(person.address) },
+                      near: -> { contact.near_address?(person.address) })
     end
 
     # A company matched through its point of contact's email gets the tags
     # only: a person's emails, phone number and address don't belong on it.
-    def self.change(contact, has:, same:)
+    def self.change(contact, has:, same:, near: -> { false })
       return :skipped if contact&.company?
       return :add unless has
+      return :present if same.call
 
-      same.call ? :present : :conflict
+      near.call ? :near : :conflict
     end
 
     def any? = !tags.empty? || !emails.empty? || phone == :add || address == :add
 
     # Whether the contact holds a phone number or address that differs from
-    # the source's.
-    def conflict? = phone == :conflict || address == :conflict
+    # the source's, a near-duplicate address included: a person settles both.
+    def conflict? = phone == :conflict || %i[conflict near].include?(address)
   end
 end

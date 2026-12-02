@@ -87,6 +87,54 @@ module Giveluv
         refute address.same_place?(build_address(street: "2369 S Old Stage Rd", city: "Mt Shasta", zip: "96067"))
       end
 
+      def test_a_highway_is_the_same_place_however_it_is_called
+        address = build_givebutter_address(line1: "2325 Highway 97", city: "Weed", zip: "96094")
+
+        assert address.same_place?(build_address(street: "2325 US-97", city: "Weed", zip: "96094"))
+        assert address.same_place?(build_address(street: "2325 US Hwy 97", city: "Weed", zip: "96094"))
+      end
+
+      def test_an_address_off_by_a_slip_is_near_but_not_the_same_place
+        [["3051 Blue Bell Dr", "3050 Blue Bell Dr"],
+         ["1224A Davis Placed Rd.", "1224 Davis Place Rd"],
+         ["305 Terry Lynn", "305 Terry Lynn Avenue"],
+         ["404 N Mount Shasta Blvd # 358", "404 North Mount Shasta Boulevard"],
+         ["PO Box 1441", "P.O. Box 1451"]].each do |have, given|
+          address = build_givebutter_address(line1: have)
+
+          refute address.same_place?(build_address(street: given)), "#{have} vs #{given}"
+          assert address.near?(build_address(street: given)), "#{have} vs #{given}"
+        end
+      end
+
+      def test_a_mistyped_town_or_a_zip_off_or_missing_is_near
+        address = build_givebutter_address(line1: "550-725 Day Rd", city: "McArthhur", zip: "96056")
+
+        assert address.near?(build_address(street: "550-725 Day Road", city: "McArthur", zip: "96056"))
+        assert address.near?(build_address(street: "550-725 Day Rd", city: "McArthhur", zip: "96065"))
+        assert address.near?(build_address(street: "550-725 Day Rd", city: "McArthhur", zip: nil))
+        refute address.near?(build_address(street: "550-725 Day Rd", city: "McArthhur", state: "OR", zip: "96056"))
+      end
+
+      def test_a_different_house_box_street_or_town_is_not_near
+        address = build_givebutter_address(line1: "12 Main St")
+
+        refute address.near?(build_address(street: "1200 Main St"))
+        refute address.near?(build_address(street: "12 Oak Ave"))
+        refute address.near?(build_address(street: "12 Main St", city: "Redding"))
+        refute address.near?(build_address(street: "PO Box 12"))
+        refute build_givebutter_address(line1: "PO Box 1441").near?(build_address(street: "PO Box 1551"))
+        refute build_givebutter_address(line1: "PO Box 1441").near?(build_address(street: "1551 Village Way"))
+      end
+
+      def test_the_contact_says_whether_it_holds_a_near_address
+        contact = build_contact(addresses: [build_givebutter_address(line1: "12 Main St", line2: "Apt 4")])
+
+        assert contact.near_address?(build_address(street: "12 Main St"))
+        refute contact.address?(build_address(street: "12 Main St"))
+        refute contact.near_address?(build_address(street: "9 Elm St"))
+      end
+
       def test_an_address_split_differently_across_its_lines_is_the_same_place
         address = build_givebutter_address(line1: "710 Pine Street", line2: "#13")
 
