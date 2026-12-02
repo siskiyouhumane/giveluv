@@ -3,14 +3,19 @@
 require "csv"
 
 module Giveluv
-  # A spreadsheet of what a sync would do, one row per Shelterluv person,
-  # written for someone reviewing the changes before they are made.
+  # A spreadsheet of what a sync would do, one row per person read, written
+  # for someone reviewing the changes before they are made.
+  #
+  # `source` names where the people came from: Shelterluv, or the kind of
+  # file imported. It appears in the ID column's header and in the reasons.
   class Report
+    SOURCE = "Shelterluv"
+
     HEADERS = [
       "Action", "Reason", "First name", "Last name", "Email", "Secondary email", "Phone",
       "Street", "Unit", "City", "State", "ZIP", "Attributes",
-      "Tags to add", "Emails to add", "Phone change", "Address change",
-      "Shelterluv ID", "Givebutter ID", "Givebutter name", "Matched on"
+      "Tags to add", "Emails to add", "Phone change", "Address change", "Amount", "Gift date", "Gift",
+      "#{SOURCE} ID", "Givebutter ID", "Givebutter name", "Givebutter phone", "Givebutter address", "Matched on"
     ].freeze
 
     ACTIONS = {
@@ -26,21 +31,30 @@ module Giveluv
 
     REASONS = {
       created: "Not in Givebutter yet; new contact, subscribed",
-      updated: "Already in Givebutter; its blanks are filled as marked",
+      updated: "Already in Givebutter; changed as marked",
       existing: "Already in Givebutter with nothing to add",
       excluded: "On the exclusion list",
       invalid_email: "No usable email address",
       duplicate: "Same email as an earlier person in this list",
-      no_name: "No name in Shelterluv",
+      no_name: "No name in #{SOURCE}",
       failed: "Givebutter rejected the contact"
     }.freeze
 
     CHANGES = {
       add: "Add",
-      present: "Givebutter has one already",
+      present: "Givebutter has it already",
+      conflict: "Differs; see the conflict report",
       unusable: "Not usable",
       skipped: "Not added to a company",
       none: nil
+    }.freeze
+
+    GIFTS = {
+      recorded: "Record",
+      gift_present: "Already in Givebutter",
+      gift_unattached: "Not recorded: no contact",
+      gift_refunded: "Refunded; not recorded",
+      gift_rejected: "Givebutter rejected it"
     }.freeze
 
     # Excel and friends treat a cell starting with one of these as a formula.
@@ -49,17 +63,27 @@ module Giveluv
     # Tells Excel the file is UTF-8, so accented names survive.
     BYTE_ORDER_MARK = "﻿"
 
-    attr_reader :entries
+    attr_reader :entries, :source
 
-    def initialize(entries = [])
+    def initialize(entries = [], source: SOURCE)
       @entries = entries.dup
+      @source = source
     end
+
+    def headers = HEADERS.map { |header| header.sub(SOURCE, source) }
 
     # People type their own details into applications, so a value is never
     # allowed to reach a spreadsheet as a formula. A leading apostrophe makes
     # it plain text.
     def self.safe(value)
       value.is_a?(String) && value.match?(FORMULA_TRIGGER) ? "'#{value}" : value
+    end
+
+    # A value read back from a report: the apostrophe `safe` added is
+    # dropped, and a blank is nil.
+    def self.unsafe(value)
+      text = value.to_s.strip.delete_prefix("'")
+      text.empty? ? nil : text
     end
 
     # Adds a Sync::Entry.
@@ -71,12 +95,12 @@ module Giveluv
     def size = @entries.size
 
     # A report holding only, or everything but, the people with these outcomes.
-    def only(*outcomes) = self.class.new(@entries.select { |entry| outcomes.include?(entry.outcome) })
-    def except(*outcomes) = self.class.new(@entries.reject { |entry| outcomes.include?(entry.outcome) })
+    def only(*outcomes) = self.class.new(@entries.select { |entry| outcomes.include?(entry.outcome) }, source: source)
+    def except(*outcomes) = self.class.new(@entries.reject { |entry| outcomes.include?(entry.outcome) }, source: source)
 
     def to_csv
       CSV.generate do |csv|
-        csv << HEADERS
+        csv << headers
         @entries.each { |entry| csv << row(entry).map { |value| self.class.safe(value) } }
       end
     end
@@ -89,10 +113,22 @@ module Giveluv
 
     def row(entry)
       [
-        ACTIONS.fetch(entry.outcome), REASONS.fetch(entry.outcome),
-        *details(entry.person), *changes(entry.changes),
-        entry.person.id, entry.contact&.id, contact_name(entry.contact), matched_on(entry)
+        ACTIONS.fetch(entry.outcome), reason(entry),
+        *details(entry.person), *changes(entry.changes), *gift(entry), *identity(entry)
       ]
+    end
+
+    # A repeat row in a donor file is skipped as a person but not as a gift,
+    # which the reason says so the Skip isn't read as a lost gift.
+    def reason(entry)
+      text = REASONS.fetch(entry.outcome).sub(SOURCE, source)
+      entry.outcome == :duplicate && entry.gift == :recorded ? "#{text}; their gift is still recorded" : text
+    end
+
+    # The person's id, the contact matched, and how.
+    def identity(entry)
+      [entry.person.id, entry.contact&.id, contact_name(entry.contact), *contact_details(entry.contact),
+       matched_on(entry)]
     end
 
     # The person as Shelterluv has them: name, emails, phone, address, attributes.
@@ -127,6 +163,14 @@ module Giveluv
       [list(changes.tags), list(changes.emails), CHANGES.fetch(changes.phone), CHANGES.fetch(changes.address)]
     end
 
+    # The gift on the row and what became of it; blank for a person without one.
+    def gift(entry)
+      gift = entry.person.gift
+      return Array.new(3) if gift.nil?
+
+      [gift.amount_text, gift.at.strftime("%Y-%m-%d"), entry.gift && GIFTS.fetch(entry.gift)]
+    end
+
     def list(items)
       items.empty? ? nil : items.join(", ")
     end
@@ -134,6 +178,11 @@ module Giveluv
     # The matched contact's name, so a shared email under another name stands out.
     def contact_name(contact)
       contact && [contact.first_name, contact.last_name].reject(&:empty?).join(" ")
+    end
+
+    # What the matched contact holds now, so a conflict can be judged.
+    def contact_details(contact)
+      contact ? [Conflicts.phones(contact), Conflicts.addresses(contact)] : Array.new(2)
     end
   end
 end

@@ -22,8 +22,8 @@ module Giveluv
 
       assert_equal ["Create", "Not in Givebutter yet; new contact, subscribed", "Pat", "Adopter",
                     "pat@example.com", "pat@work.test", "(530) 555-0100", "12 Main St", "Apt 4", "Yreka", "CA", "96097",
-                    "Foster, Volunteer", "Foster, Volunteer", "pat@work.test", "Add", "Add", "1503822",
-                    nil, nil, nil],
+                    "Foster, Volunteer", "Foster, Volunteer", "pat@work.test", "Add", "Add", nil, nil, nil,
+                    "1503822", nil, nil, nil, nil, nil],
                    rows.last
     end
 
@@ -32,7 +32,7 @@ module Giveluv
 
       expected = [
         ["Create", "Not in Givebutter yet; new contact, subscribed"],
-        ["Update", "Already in Givebutter; its blanks are filled as marked"],
+        ["Update", "Already in Givebutter; changed as marked"],
         ["Skip", "Already in Givebutter with nothing to add"],
         ["Skip", "On the exclusion list"],
         ["Skip", "No usable email address"],
@@ -52,6 +52,56 @@ module Giveluv
       assert_equal "Chris Donor", cell("Givebutter name")
     end
 
+    def test_the_matched_contacts_phone_and_address_are_shown_so_a_conflict_can_be_judged
+      contact = build_contact(phones: ["+15305550199", "garbage"],
+                              addresses: [build_givebutter_address(line2: "Apt 2"),
+                                          build_givebutter_address(line1: "9 Elm St", zip: nil)])
+      changes = Changes.new(tags: [], emails: [], phone: :conflict, address: :present)
+      @report << entry(build_person(phone: "+15305550100"), :updated, contact: contact, changes: changes)
+
+      assert_equal "(530) 555-0199, garbage", cell("Givebutter phone")
+      assert_equal "12 Main St, Apt 2, Yreka, CA, 96097, 9 Elm St, Yreka, CA", cell("Givebutter address")
+      assert_equal "Differs; see the conflict report", cell("Phone change")
+      assert_equal "Givebutter has it already", cell("Address change")
+    end
+
+    def test_a_gift_is_shown_with_what_became_of_it
+      gift = Gift.new(id: "7", amount: 1000, at: Pacific.time(2026, 12, 1, 20, 0, 37), payment: "card")
+      @report << entry(build_person(gift: gift), :created, changes: Changes.new(tags: [], emails: [], phone: :none,
+                                                                                address: :none))
+      @report << entry(build_person(gift: gift), :invalid_email)
+      @report << entry(build_person(gift: gift), :created, changes: Changes.new(tags: [], emails: [], phone: :none,
+                                                                                address: :none))
+      [[1, :recorded], [2, :gift_unattached], [3, nil]].each do |index, outcome|
+        @report.entries[index - 1] = @report.entries[index - 1].with(gift: outcome)
+      end
+
+      assert_equal([["$1000.00", "2026-12-01", "Record"], ["$1000.00", "2026-12-01", "Not recorded: no contact"],
+                    ["$1000.00", "2026-12-01", nil]],
+                   rows.drop(1).map { |row| row.values_at(column("Amount"), column("Gift date"), column("Gift")) })
+    end
+
+    def test_a_repeat_donors_row_says_the_gift_is_still_recorded
+      gift = Gift.new(id: "7", amount: 10, at: Time.utc(2026, 12, 1))
+      @report << entry(build_person(gift: gift), :duplicate).with(gift: :recorded)
+      @report << entry(build_person, :duplicate)
+
+      assert_equal(["Same email as an earlier person in this list; their gift is still recorded",
+                    "Same email as an earlier person in this list"], rows.drop(1).map { |row| row[1] })
+    end
+
+    def test_the_source_names_the_id_column_and_the_reasons
+      report = Report.new(source: "Mightycause")
+      report << entry(build_person(id: "24617235", first_name: "", last_name: ""), :no_name)
+      rows = CSV.parse(report.to_csv)
+
+      assert_includes rows.first, "Mightycause ID"
+      refute_includes rows.first, "Shelterluv ID"
+      assert_equal "No name in Mightycause", rows.last[1]
+      assert_equal "24617235", rows.last[rows.first.index("Mightycause ID")]
+      assert_equal "Mightycause", report.except(:created).source
+    end
+
     def test_the_email_the_contact_was_matched_on_is_named
       person = build_person(emails: %w[pat@example.com pat@work.test])
       @report << entry(person, :existing, contact: build_contact, matched_on: "pat@example.com")
@@ -68,7 +118,7 @@ module Giveluv
                        changes: Changes.new(tags: ["Foster"], emails: [], phone: :unusable,
                                             address: :skipped))
 
-      assert_equal([[nil, "Givebutter has one already", nil], ["Foster", "Not usable", "Not added to a company"]],
+      assert_equal([[nil, "Givebutter has it already", nil], ["Foster", "Not usable", "Not added to a company"]],
                    rows.drop(1).map do |row|
                      row.values_at(column("Tags to add"), column("Phone change"),
                                    column("Address change"))

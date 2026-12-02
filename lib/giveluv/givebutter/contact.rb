@@ -2,10 +2,22 @@
 
 module Giveluv
   module Givebutter
+    # The spellings of an address that people and systems swap freely, each
+    # written one way, so "12 Main Street, Mount Shasta" and "12 MAIN ST, Mt.
+    # Shasta" compare equal. "P.O." and "PO" both vanish before "Box".
+    ABBREVIATIONS = {
+      "street" => "st", "avenue" => "ave", "av" => "ave", "road" => "rd", "drive" => "dr", "lane" => "ln",
+      "court" => "ct", "boulevard" => "blvd", "highway" => "hwy", "place" => "pl", "trail" => "trl",
+      "circle" => "cir", "terrace" => "ter", "parkway" => "pkwy", "way" => "wy", "north" => "n", "south" => "s",
+      "east" => "e", "west" => "w", "mount" => "mt", "apartment" => "apt", "suite" => "ste", "number" => "no",
+      "p" => "", "o" => "", "po" => ""
+    }.freeze
+
     # A postal address already on a Givebutter contact, as Givebutter sent it.
-    Address = Data.define(:line1, :line2, :city, :state, :zip, :country, :primary) do
+    Address = Data.define(:id, :line1, :line2, :city, :state, :zip, :country, :primary) do
       def self.from_api(attributes)
         new(
+          id: presence(attributes["id"]),
           line1: presence(attributes["address_1"]), line2: presence(attributes["address_2"]),
           city: presence(attributes["city"]), state: presence(attributes["state"]),
           zip: presence(attributes["zipcode"]), country: presence(attributes["country"]),
@@ -16,6 +28,28 @@ module Giveluv
       def self.presence(value)
         text = value.to_s.strip
         text.empty? ? nil : text
+      end
+
+      def initialize(line1:, line2:, city:, state:, zip:, country:, primary:, id: nil)
+        super
+      end
+
+      # Whether this is the same place as a Shelterluv-style address: same
+      # street and unit, city, state and five-digit ZIP, ignoring case,
+      # spacing, punctuation and the usual abbreviations, so "12 Main
+      # Street, Mount Shasta" is "12 MAIN ST, Mt. Shasta". A different
+      # house number, street or town is a different place.
+      def same_place?(address)
+        [[line1, line2], [city], [state], [zip.to_s[0, 5]]].zip(
+          [[address.street, address.unit], [address.city], [address.state], [address.zip.to_s[0, 5]]]
+        ).all? { |ours, theirs| squash(ours) == squash(theirs) }
+      end
+
+      private
+
+      def squash(parts)
+        words = parts.join(" ").downcase.gsub(/[^a-z0-9]+/, " ").split
+        words.map { |word| ABBREVIATIONS.fetch(word, word) }.join
       end
     end
 
@@ -73,8 +107,20 @@ module Giveluv
         wanted.reject { |tag| tags.any? { |have| have.casecmp?(tag) } }
       end
 
-      def phone? = !phones.empty?
-      def address? = !addresses.empty?
+      # Whether the contact has any phone number, or, given one in E.164
+      # form, that number.
+      def phone?(number = nil)
+        return !phones.empty? if number.nil?
+
+        phones.any? { |phone| Phone.normalize(phone) == number }
+      end
+
+      # Whether the contact has any address, or, given one, that address.
+      def address?(address = nil)
+        return !addresses.empty? if address.nil?
+
+        addresses.any? { |have| have.same_place?(address) }
+      end
 
       # The first and last name to send with an update, which Givebutter
       # requires on every one. A contact with one of them blank, as those

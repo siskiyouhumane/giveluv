@@ -15,6 +15,14 @@ module Giveluv
       @store.close
     end
 
+    def test_an_import_run_does_not_count_as_a_sync
+      record_run(mode: :full, started_at: NOON)
+      record_run(mode: :import, started_at: NOON + 3600)
+
+      assert_equal NOON, @store.last_sync_started_at
+      assert_equal :import, @store.last_run.mode
+    end
+
     def test_a_new_store_has_no_history
       assert_nil @store.last_sync_started_at
       assert_nil @store.last_run

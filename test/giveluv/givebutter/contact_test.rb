@@ -67,6 +67,38 @@ module Giveluv
         refute_predicate build_contact, :address?
       end
 
+      def test_phone_and_address_can_be_asked_about_a_particular_one
+        contact = build_contact(phones: ["(530) 555-0100"],
+                                addresses: [build_givebutter_address(line1: "12 Main St.", zip: "96097-1234")])
+
+        assert contact.phone?("+15305550100")
+        refute contact.phone?("+15305550199")
+        assert contact.address?(build_address(street: "12 MAIN ST"))
+        refute contact.address?(build_address(street: "12 Main St", unit: "Apt 4"))
+        refute contact.address?(build_address(city: "Mt Shasta"))
+      end
+
+      def test_the_usual_abbreviations_spell_the_same_place
+        address = build_givebutter_address(line1: "2639 S Old Stage Rd", city: "Mt Shasta", zip: "96067-2014")
+
+        assert address.same_place?(build_address(street: "2639 South Old Stage Road", city: "Mount Shasta",
+                                                 zip: "96067"))
+        assert build_givebutter_address(line1: "P.O. Box 242").same_place?(build_address(street: "PO Box 242"))
+        refute address.same_place?(build_address(street: "2369 S Old Stage Rd", city: "Mt Shasta", zip: "96067"))
+      end
+
+      def test_an_address_split_differently_across_its_lines_is_the_same_place
+        address = build_givebutter_address(line1: "710 Pine Street", line2: "#13")
+
+        assert address.same_place?(build_address(street: "710 Pine Street, #13"))
+      end
+
+      def test_addresses_keep_their_id
+        contact = Contact.from_api("addresses" => [{ "id" => 77, "address_1" => "12 Main St" }])
+
+        assert_equal "77", contact.addresses.first.id
+      end
+
       def test_addresses_are_read_as_givebutter_sends_them
         contact = Contact.from_api("addresses" => [{ "address_1" => "12 Main St.", "address_2" => "", "city" => "Yreka",
                                                      "state" => "CA", "zipcode" => "96097-1234", "country" => "USA",

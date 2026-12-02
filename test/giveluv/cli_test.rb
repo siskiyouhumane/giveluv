@@ -8,6 +8,7 @@ module Giveluv
   class CLITest < Minitest::Test
     PEOPLE = "https://new.shelterluv.com/api/v1/people"
     CONTACTS = "https://api.givebutter.com/v1/contacts"
+    TRANSACTIONS = "https://api.givebutter.com/v1/transactions"
 
     def setup
       @home = Dir.mktmpdir("giveluv-cli")
@@ -390,6 +391,229 @@ module Giveluv
 
     # -- failures ----------------------------------------------------------
 
+    # -- importing a Mightycause file --------------------------------------
+
+    def test_mightycause_summarizes_every_row_of_the_file
+      out, err = import_mightycause
+
+      assert_empty err
+      assert_includes out, "Mightycause import\n"
+      assert_match(/Mightycause\s+5 people$/, out)
+      assert_match(/Created\s+1$/, out)
+      assert_match(/Updated\s+2$/, out)
+      assert_match(/No usable email\s+1\n\s+Repeat donor \(counted above; gift recorded\)\s+1\n/, out)
+    end
+
+    def test_mightycause_fills_blanks_and_lists_a_differing_phone_as_a_conflict
+      out, = import_mightycause
+
+      assert_match(/Phones differing \(conflict report\)\s+1$/, out)
+      assert_match(/Phones already there\s+1$/, out)
+      assert_match(/Addresses added\s+2$/, out)
+      assert_requested :put, "#{CONTACTS}/50", body: {
+        "first_name" => "Pat", "last_name" => "Adopter",
+        "addresses" => [{ "address_1" => "12 Main St", "address_2" => nil, "city" => "Yreka", "state" => "CA",
+                          "zipcode" => "96097", "country" => "US", "is_primary" => true }]
+      }
+      assert_not_requested :put, "#{CONTACTS}/50", body: /phones/
+      assert_match(/Last sync\s+import, /, giveluv("status").first)
+    end
+
+    def test_mightycause_creates_new_donors_tagged_and_tags_matched_contacts
+      import_mightycause
+
+      assert_equal [[51, ["GT2026"]]], @tagged
+      assert_equal [{ "first_name" => "New", "last_name" => "Donor", "primary_email" => "new@example.com",
+                      "email_subscription" => true, "tags" => ["GT2026"] }], @created
+    end
+
+    def test_mightycause_records_every_gift_once_on_the_donors_contact
+      out, = import_mightycause
+
+      assert_match(/Gifts recorded\s+3$/, out)
+      assert_match(/Gifts recorded, total\s+\$80\.00$/, out)
+      assert_match(/Gifts already in Givebutter\s+1$/, out)
+      assert_match(/Gifts not recorded, no contact\s+1$/, out)
+      posted = @transactions.map { |t| t.values_at("contact_id", "amount", "method", "transacted_at", "internal_note") }
+
+      assert_equal [[50, 10.0, "card", "2026-12-02T04:00:37Z", "Mightycause #1: North State Giving Tuesday 2026"],
+                    [51, 20.0, "check", "2026-12-01T08:00:00Z", "Mightycause #2: North State Giving Tuesday 2026"],
+                    [9001, 50.0, "ach", "2026-12-01T08:00:00Z", "Mightycause #5: North State Giving Tuesday 2026"]],
+                   posted
+      assert_equal(%w[YBLI3G YBLI3G YBLI3G], @transactions.map { |t| t["campaign_code"] })
+    end
+
+    def test_mightycause_refuses_to_record_gifts_without_a_campaign
+      stub_apis(people: [])
+      stub_transactions
+      path = write_mightycause([["1", "New", "Donor", "", "", "", "", "new@example.com", "", "$ 10.00", "12/01/2026",
+                                 "20:00:37", "Credit Card"]])
+
+      _, err = giveluv("mightycause", path, exits: true)
+
+      assert_includes err, "Gifts need a Givebutter campaign to go under. Pass --campaign CODE"
+      assert_not_requested :post, /givebutter/
+    end
+
+    def test_mightycause_takes_the_campaign_from_the_config_file
+      write_config("campaign: MRQOQO\n")
+      stub_apis(people: [])
+      stub_transactions
+      path = write_mightycause([["1", "New", "Donor", "", "", "", "", "new@example.com", "", "$ 10.00", "12/01/2026",
+                                 "20:00:37", "Credit Card"]])
+
+      giveluv("mightycause", path)
+
+      assert_equal(["MRQOQO"], @transactions.map { |t| t["campaign_code"] })
+    end
+
+    def test_mightycause_can_leave_the_gifts_out
+      stub_apis(people: [])
+      stub_transactions
+      path = write_mightycause([["1", "New", "Donor", "", "", "", "", "new@example.com", "", "$ 10.00", "12/01/2026",
+                                 "20:00:37", "Credit Card"]])
+
+      out, = giveluv("mightycause", path, "--no-contributions")
+
+      refute_includes out, "Gifts"
+      assert_empty @transactions
+      assert_not_requested :get, /transactions/
+    end
+
+    def test_mightycause_writes_the_conflict_report_next_to_the_file
+      out, = import_mightycause
+      path = File.join(@home, "Donations-conflicts.csv")
+      table = CSV.parse(File.read(path, encoding: "UTF-8").delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
+
+      assert_includes out, "Conflict report written to #{path} (1 contact); review it, then run: giveluv apply #{path}"
+      assert_equal Conflicts::HEADERS, table.headers
+      columns = ["Givebutter ID", "Givebutter name", "Email", "New phone", "Givebutter phone", "New street",
+                 "Source ID"]
+      values = table.map { |row| row.values_at(*columns) }
+
+      assert_equal [["50", "Pat Adopter", "pat@example.com", "(530) 555-0100", "(530) 555-0199", nil, "1"]], values
+    end
+
+    def test_mightycause_report_lists_every_row_with_what_the_contact_holds_now
+      out, table = mightycause_report
+
+      assert_includes out, "Mightycause import (dry run, nothing was changed)"
+      assert_equal ["Update"], table["Action"]
+      assert_equal([["$10.00", "2026-12-01", "Record", "24617235"]],
+                   table.map { |row| row.values_at("Amount", "Gift date", "Gift", "Mightycause ID") })
+      assert_equal ["GT2026"], table["Tags to add"]
+      assert_equal ["Differs; see the conflict report", "(530) 555-0199"],
+                   table.first.values_at("Phone change", "Givebutter phone")
+      assert_equal ["Add", nil], table.first.values_at("Address change", "Givebutter address")
+    end
+
+    def test_mightycause_report_changes_nothing_but_still_writes_the_conflicts_where_asked
+      out, = mightycause_report
+
+      assert_includes out, "Conflict report written to #{File.join(@home, 'conflicts.csv')} (1 contact)"
+      assert_not_requested :put, /givebutter/
+      assert_not_requested :post, /givebutter/
+      assert_match(/Last sync\s+never/, giveluv("status").first)
+    end
+
+    def test_mightycause_says_when_there_are_no_conflicts
+      stub_apis(people: [])
+      stub_transactions
+      path = write_mightycause([["1", "New", "Donor", "", "", "", "", "new@example.com", ""]])
+      stub_request(:put, %r{#{CONTACTS}/\d+}).to_return(json_response({}))
+
+      out, = giveluv("mightycause", path, "--tag", "GT2026", "--campaign", "YBLI3G", "--dry-run")
+
+      assert_includes out, "No phone numbers or addresses differ from Givebutter's; no conflict report written"
+      refute_path_exists File.join(@home, "Donations-conflicts.csv")
+    end
+
+    def test_mightycause_needs_a_file
+      _, err = giveluv("mightycause", exits: true)
+
+      assert_includes err, "Give at least one Mightycause export to read"
+    end
+
+    def test_mightycause_reports_a_missing_column_without_a_backtrace
+      stub_apis(people: [])
+      path = File.join(@home, "donations.csv")
+      CSV.open(path, "w") { |csv| csv << ["Tracking #", "Email"] << ["1", "pat@example.com"] }
+
+      _, err = giveluv("mightycause", path, exits: true)
+
+      assert_includes err, "has no Donor First Name, Donor Last Name columns"
+      refute_includes err, ".rb:"
+    end
+
+    # -- applying a reviewed conflict report -------------------------------
+
+    def test_apply_replaces_the_phone_when_the_contact_still_matches_the_report
+      stub_contact(50, phones: ["+15305550199"])
+      stub_request(:put, "#{CONTACTS}/50").to_return(json_response({}))
+      path = write_conflicts([conflict_row(phone: "(530) 555-0100", givebutter_phone: "(530) 555-0199")])
+
+      out, err = giveluv("apply", path)
+
+      assert_empty err
+      assert_match(/Apply conflict report\n\s+Rows\s+1\n/, out)
+      assert_match(/Applied\s+1$/, out)
+      assert_match(/Phones replaced\s+1$/, out)
+      assert_requested :put, "#{CONTACTS}/50", body: {
+        "first_name" => "Pat", "last_name" => "Adopter",
+        "phones" => [{ "value" => "+15305550100", "is_primary" => true }], "remove_phones" => ["+15305550199"]
+      }
+      refute_path_exists File.join(@home, "conflicts-remaining.csv")
+    end
+
+    def test_apply_holds_back_a_contact_that_changed_and_writes_the_remaining_report
+      stub_contact(50, phones: ["+15305550177"])
+      path = write_conflicts([conflict_row(phone: "(530) 555-0100", givebutter_phone: "(530) 555-0199")])
+      remaining = File.join(@home, "conflicts-remaining.csv")
+
+      out, err = giveluv("apply", path)
+      table = CSV.parse(File.read(remaining, encoding: "UTF-8").delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
+
+      assert_includes err, "held: pat@example.com [Givebutter 50]: Givebutter's phone number changed since the report"
+      assert_match(/Held back \(remaining report\)\s+1$/, out)
+      assert_includes out, "Remaining report written to #{remaining} (1 contact); review it, then run: " \
+                           "giveluv apply #{remaining}"
+      assert_equal ["(530) 555-0177"], table["Givebutter phone"]
+      assert_equal ["Givebutter's phone number changed since the report; check the new value"], table["Note"]
+      assert_not_requested :put, /givebutter/
+    end
+
+    def test_apply_dry_run_checks_and_changes_nothing
+      stub_contact(50, phones: ["+15305550199"])
+      path = write_conflicts([conflict_row(phone: "(530) 555-0100", givebutter_phone: "(530) 555-0199")])
+
+      out, = giveluv("apply", path, "--dry-run")
+
+      assert_includes out, "Apply conflict report (dry run, nothing was changed)"
+      assert_match(/Phones replaced\s+1$/, out)
+      assert_not_requested :put, /givebutter/
+    end
+
+    def test_apply_exits_nonzero_when_givebutter_rejects_a_change
+      stub_contact(50, phones: ["+15305550199"])
+      stub_request(:put, "#{CONTACTS}/50").to_return(json_response({ "message" => "Invalid phone." }, status: 422))
+      path = write_conflicts([conflict_row(phone: "(530) 555-0100", givebutter_phone: "(530) 555-0199")])
+
+      _, err = giveluv("apply", path, exits: true)
+
+      assert_includes err, "Givebutter rejected the phone: Givebutter responded with HTTP 422: Invalid phone."
+      assert_includes err, "1 row was rejected; see the warnings above."
+    end
+
+    def test_apply_refuses_a_file_that_is_not_a_conflict_report
+      path = File.join(@home, "other.csv")
+      CSV.open(path, "w") { |csv| csv << %w[Name Email] << %w[Pat pat@example.com] }
+
+      _, err = giveluv("apply", path, exits: true)
+
+      assert_includes err, "has no Givebutter ID"
+      refute_includes err, ".rb:"
+    end
+
     def test_a_missing_api_key_is_reported_without_a_backtrace
       @env["GIVEBUTTER_API_KEY"] = nil
 
@@ -476,6 +700,86 @@ module Giveluv
     def write_exclusions(text)
       FileUtils.mkdir_p(@paths.config_dir)
       File.write(@paths.exclusions_file, text)
+    end
+
+    # Imports a five-row Mightycause file into a Givebutter holding two of its
+    # donors: one tagged already whose phone differs and who lacks an
+    # address, one whose phone agrees. The file repeats a donor, has an
+    # anonymous gift, and brings one new donor.
+    def import_mightycause
+      stub_apis(people: [], contacts: [contact(50, "pat@example.com", phones: ["+15305550199"], tags: ["GT2026"]),
+                                       contact(51, "sam@example.com", first_name: "Sam", last_name: "Donor",
+                                                                      phones: ["+15305550101"])])
+      stub_request(:put, %r{#{CONTACTS}/\d+}).to_return(json_response({}))
+      stub_transactions([{ "id" => 1, "internal_note" => "Mightycause #3: earlier run" }])
+      path = write_mightycause([["1", "Pat", "Adopter", "12 Main St", "Yreka", "CA", "96097", "pat@example.com",
+                                 "(530) 555-0100", "$ 10.00", "12/01/2026", "20:00:37", "Credit Card"],
+                                ["2", "Sam", "Donor", "", "", "", "", "SAM@example.com", "530 555 0101", "$ 20.00",
+                                 "12/01/2026", "", "Check"],
+                                ["3", "Pat", "Adopter", "", "", "", "", "pat@example.com", "(530) 555-0100", "$ 5.00",
+                                 "12/01/2026", "", "Credit Card"],
+                                ["4", "Anonymous", "Anonymous", "Anonymous", "Yreka", "CA", "96097", "Anonymous",
+                                 "Anonymous", "$ 500.00", "12/01/2026", "", "Credit Card"],
+                                ["5", "New", "Donor", "1 Elm St", "Weed", "CA", "96094", "new@example.com", "",
+                                 "$ 50.00", "12/01/2026", "", "Bank Account"]])
+      giveluv("mightycause", path, "--tag", "GT2026", "--campaign", "YBLI3G")
+    end
+
+    # Stubs Givebutter's transactions: `existing` are listed, and each one
+    # posted is kept in @transactions.
+    def stub_transactions(existing = [])
+      @transactions = []
+      stub_request(:get, TRANSACTIONS).with(query: hash_including({}))
+                                      .to_return(json_response({ "data" => existing, "links" => { "next" => nil } }))
+      stub_request(:post, TRANSACTIONS).to_return do |request|
+        @transactions << JSON.parse(request.body)
+        json_response({ "data" => { "id" => 100 + @transactions.size } })
+      end
+    end
+
+    # Writes a one-row report of a donor whose phone differs from the
+    # contact's, and returns the command's output and the parsed CSV.
+    def mightycause_report
+      stub_apis(people: [], contacts: [contact(50, "pat@example.com", phones: ["+15305550199"])])
+      stub_transactions
+      file = write_mightycause([["24617235", "Pat", "Adopter", "12 Main St", "Yreka", "CA", "96097",
+                                 "pat@example.com", "(530) 555-0100", "$ 10.00", "12/01/2026", "", "Credit Card"]])
+      path = File.join(@home, "review.csv")
+      out, = giveluv("mightycause", file, "--tag", "GT2026", "--campaign", "YBLI3G", "--report", path,
+                     "--conflicts", File.join(@home, "conflicts.csv"))
+      [out, CSV.parse(File.read(path, encoding: "UTF-8").delete_prefix(Report::BYTE_ORDER_MARK), headers: true)]
+    end
+
+    # Stubs the contact Givebutter answers for `giveluv apply`.
+    def stub_contact(id, **fields)
+      stub_request(:get, "#{CONTACTS}/#{id}")
+        .to_return(json_response({ "data" => contact(id, "pat@example.com", **fields) }))
+    end
+
+    def conflict_row(phone: nil, givebutter_phone: nil, street: nil, givebutter_address: nil)
+      ["50", "Pat Adopter", "pat@example.com", "Pat", "Adopter", phone, givebutter_phone,
+       street, nil, street && "Yreka", street && "CA", street && "96097", givebutter_address, "1", nil]
+    end
+
+    def write_conflicts(rows)
+      path = File.join(@home, "conflicts.csv")
+      CSV.open(path, "w") do |csv|
+        csv << Conflicts::HEADERS
+        rows.each { |row| csv << row }
+      end
+      path
+    end
+
+    # Writes a Mightycause donations export with the columns giveluv reads.
+    def write_mightycause(rows)
+      path = File.join(@home, "Donations.csv")
+      CSV.open(path, "w") do |csv|
+        csv << ["Tracking #", "Donor First Name", "Donor Last Name", "Address", "City", "State", "Zip", "Email",
+                "Primary Phone Number (ID9681)", "Amount", "Date", "Time (Pacific)", "Payment Method",
+                "Giving Event Name"]
+        rows.each { |row| csv << [*row, *Array.new(13 - row.size), "North State Giving Tuesday 2026"] }
+      end
+      path
     end
 
     def recent = Time.now.utc - (30 * 86_400)

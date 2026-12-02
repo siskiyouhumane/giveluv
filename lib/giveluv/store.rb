@@ -70,9 +70,11 @@ module Giveluv
       SQL
     end
 
-    # When the most recent sync began, or nil if there hasn't been one.
+    # When the most recent Shelterluv sync began, or nil if there hasn't been
+    # one. An import of a donor file is recorded but doesn't count: it read
+    # nothing from Shelterluv, so it can't stand in for a sync.
     def last_sync_started_at
-      value = @db.get_first_value("SELECT MAX(started_at) FROM runs")
+      value = @db.get_first_value("SELECT MAX(started_at) FROM runs WHERE mode IN ('full', 'incremental')")
       value && Time.iso8601(value)
     end
 

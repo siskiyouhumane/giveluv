@@ -18,18 +18,53 @@ module Giveluv
       failed: "Failed"
     }.freeze
 
+    # On an import, a repeat row is a person already counted; their gift is
+    # still recorded, which the plain label hides.
+    IMPORT_LABELS = LABELS.merge(duplicate: "Repeat donor (counted above; gift recorded)").freeze
+
     DETAIL_LABELS = {
       tags_added: "Contacts tagged",
       tags_rejected: "Tags rejected",
       emails_added: "Secondary emails set",
       phone_added: "Phones added",
       phone_present: "Phones already there",
+      phone_conflict: "Phones differing (conflict report)",
       phone_rejected: "Phones rejected",
       phone_unusable: "Phones unusable",
       address_added: "Addresses added",
       address_present: "Addresses already there",
+      address_conflict: "Addresses differing (conflict report)",
       address_rejected: "Addresses rejected"
     }.freeze
+
+    GIFT_LABELS = {
+      recorded: "Gifts recorded",
+      gift_present: "Gifts already in Givebutter",
+      gift_unattached: "Gifts not recorded, no contact",
+      gift_refunded: "Gifts refunded, not recorded",
+      gift_rejected: "Gifts rejected"
+    }.freeze
+
+    APPLY_LABELS = {
+      applied: "Applied",
+      remaining: "Held back (remaining report)",
+      blank: "Nothing to apply"
+    }.freeze
+
+    APPLY_DETAIL_LABELS = {
+      phone_applied: "Phones replaced",
+      phone_stale: "Phones changed in Givebutter since",
+      phone_unusable: "Phones unusable",
+      phone_rejected: "Phones rejected",
+      address_applied: "Addresses replaced",
+      address_stale: "Addresses changed in Givebutter since",
+      address_unusable: "Addresses unusable",
+      address_rejected: "Addresses rejected"
+    }.freeze
+
+    # The names of the sources people are read from, for the summary and the report.
+    SHELTERLUV = "Shelterluv"
+    MIGHTYCAUSE = "Mightycause"
 
     package_name "giveluv"
     check_unknown_options!
@@ -45,7 +80,13 @@ module Giveluv
       method_option :dry_run, type: :boolean, aliases: "-n",
                               desc: "Summarize what would happen without changing Givebutter or the database"
       report_options
+      conflicts_option
       verbose_option
+    end
+
+    def self.conflicts_option(desc = "Write the phone numbers and addresses that differ from the matched " \
+                                     "contact's to FILE, for review and `giveluv apply`")
+      method_option :conflicts, type: :string, banner: "FILE", desc: desc
     end
 
     def self.report_options
@@ -142,6 +183,88 @@ module Giveluv
       end
     end
 
+    desc "mightycause FILE...", "Import the donors in Mightycause donation exports into Givebutter"
+    long_desc <<~DESC
+      Reads every donation in the Mightycause exports (.csv) and loads the donors into Givebutter,
+      deduped by email against every contact already there. Each export needs Tracking #, Donor First
+      Name, Donor Last Name and Email columns; Address, City, State, Zip and the Primary Phone Number
+      column are used when present.
+
+      A donor whose email isn't in Givebutter is created, subscribed, with their phone number and
+      address. A donor whose email matches a contact has that contact's blanks filled, as a sync
+      does: the tags given with --tag, a phone number if it has none, an address if it has none.
+      Whatever the contact already holds is kept. Where the file's phone number or address differs
+      from the contact's, the row goes into the conflict report, written next to the first export
+      as NAME-conflicts.csv unless --conflicts says otherwise, for a person to go through and hand
+      to `giveluv apply`.
+
+      Each gift is then recorded as a transaction on the donor's contact, under the Givebutter campaign
+      named by --campaign or the config file, with its amount, date, payment method, and a note
+      carrying the Mightycause tracking number, the event, the designation and any dedication. A gift whose tracking number Givebutter already holds is left alone, so the
+      same export can be run again. Gifts from anonymous donors, or from rows without an email, have
+      no contact to go on and are listed in the report instead; refunded gifts are not recorded.
+      --no-contributions loads the donors only.
+
+      A donor who gave more than once is loaded once, from their first row, and every gift is
+      recorded.
+
+      Run it with --dry-run or --report FILE first: the report lists every row and what would
+      happen to it. The conflict report is written either way.
+    DESC
+    sync_options
+    method_option :tag, type: :string, repeatable: true, banner: "TAG",
+                        desc: "Tag every donor in the file with this Givebutter tag; repeat for more than one"
+    method_option :contributions, type: :boolean, default: true,
+                                  desc: "Record each gift as a transaction on the donor's contact"
+    method_option :campaign, type: :string, banner: "CODE",
+                             desc: "The Givebutter campaign to record the gifts under; defaults to `campaign` " \
+                                   "in the config file"
+    def mightycause(*files)
+      raise Thor::Error, "Give at least one Mightycause export to read" if files.empty?
+
+      conflicts = options[:conflicts] || sibling(files.first, "-conflicts.csv")
+      sync(:import, title: "Mightycause import", source: MIGHTYCAUSE, conflicts_path: conflicts,
+                    gifts: options[:contributions] != false, campaign: options[:campaign]) do |config|
+        [Mightycause::Export.load(*files, tags: options[:tag] || []), givebutter_client(config)]
+      end
+    end
+
+    desc "apply CONFLICTS.csv", "Apply the phone numbers and addresses in a reviewed conflict report"
+    long_desc <<~DESC
+      Reads a conflict report, as `giveluv mightycause` or a sync with --conflicts writes it, after
+      someone has gone through it, and puts the New phone and New address of each row on the
+      Givebutter contact in place of what it holds. Delete the rows that shouldn't change, blank
+      the New phone or New street of a detail that shouldn't, and correct any value before running
+      this.
+
+      Each contact is read from Givebutter first, and a detail is replaced only if the contact's
+      phone numbers or addresses still read as the report's Givebutter columns say. A contact that
+      changed since, a value that can't be used, and a change Givebutter rejects are left alone
+      and written, with a note and the contact's current details, to a remaining report, named
+      NAME-remaining.csv next to the input unless --conflicts says otherwise. Look through that
+      file and run `giveluv apply` on it.
+
+      With --dry-run, every check is made and nothing is changed or written.
+    DESC
+    method_option :dry_run, type: :boolean, aliases: "-n",
+                            desc: "Check every row and say what would be applied without changing Givebutter"
+    conflicts_option("Write the rows not applied to FILE instead of NAME-remaining.csv next to the input")
+    verbose_option
+    def apply(file)
+      config = load_config
+      remaining_path = expand(options[:conflicts] || sibling(file, "-remaining.csv"))
+      conflicts = Conflicts.read(File.expand_path(file))
+      result = Resolve.new(conflicts: conflicts, givebutter: givebutter_client(config), config: config,
+                           dry_run: options[:dry_run] == true, logger: logger).call
+      summarize_apply(result, conflicts.size)
+      write_remaining(result, remaining_path)
+      return if result.success?
+
+      raise Thor::Error, "#{count(result.failures.size, 'row was', 'rows were')} rejected; see the warnings above."
+    rescue Giveluv::Error => e
+      raise Thor::Error, e.message
+    end
+
     desc "init", "Create the config file and the exclusion list"
     def init
       FileUtils.mkdir_p(paths.config_dir)
@@ -168,18 +291,19 @@ module Giveluv
     # Runs one sync. The block is given the config and returns the Shelterluv
     # and Givebutter sources to read from, so the API clients are only built,
     # and their keys only required, when they are going to be used.
-    def sync(mode, title: "#{mode.to_s.capitalize} sync", report_path: options[:report],
-             dry_run: options[:dry_run] == true)
+    def sync(mode, title: "#{mode.to_s.capitalize} sync", source: SHELTERLUV, report_path: options[:report],
+             conflicts_path: options[:conflicts], gifts: true, campaign: nil, dry_run: options[:dry_run] == true)
       config = load_config
-      outputs = { report: report_path, import: options[:import] }.compact.transform_values { |path| expand(path) }
-      report = outputs.empty? ? nil : Report.new
-      shelterluv, givebutter = yield config
+      outputs = output_paths(report: report_path, import: options[:import], conflicts: conflicts_path)
+      report = outputs.except(:conflicts).empty? ? nil : Report.new(source: source)
+      people, givebutter = yield config
       result = Store.open(paths.database_file) do |store|
-        build_sync(mode, config, store, shelterluv: shelterluv, givebutter: givebutter,
+        build_sync(mode, config, store, source: people, givebutter: givebutter, gifts: gifts, campaign: campaign,
                                         report: report, dry_run: dry_run || !report.nil?).call
       end
-      summarize(result, title)
+      summarize(result, title, source)
       write_outputs(report, outputs, config)
+      write_conflicts(result, outputs[:conflicts])
       return if result.success?
 
       raise Thor::Error, "#{count(result.failures.size, 'person', 'people')} failed; see the warnings above."
@@ -199,15 +323,26 @@ module Giveluv
       Givebutter::Client.new(api_key: config.givebutter_api_key, base_url: config.givebutter_url)
     end
 
-    def build_sync(mode, config, store, shelterluv:, givebutter:, report:, dry_run:)
+    def build_sync(mode, config, store, source:, givebutter:, gifts:, campaign:, report:, dry_run:)
       Sync.new(
-        shelterluv: shelterluv, givebutter: givebutter, store: store, config: config, mode: mode,
+        source: source, givebutter: givebutter, store: store, config: config, mode: mode, gifts: gifts,
+        campaign: campaign || config.campaign,
         exclusions: Exclusions.load(paths.exclusions_file), dry_run: dry_run, report: report, logger: logger
       )
     end
 
     # Output files are checked for a folder up front rather than after the
     # whole sync has run.
+    def output_paths(**paths)
+      paths.compact.transform_values { |path| expand(path) }
+    end
+
+    # A file next to `path`, named after it: "a/Donations.csv" and
+    # "-conflicts.csv" give "a/Donations-conflicts.csv".
+    def sibling(path, suffix)
+      path.sub(%r{(\.[^./]+)?\z}, suffix)
+    end
+
     def expand(path)
       path = File.expand_path(path)
       folder = File.dirname(path)
@@ -234,6 +369,41 @@ module Giveluv
       say "Report written to #{outputs[:report]} (#{count(report.size, 'person', 'people')})"
     end
 
+    # The conflict report is written whenever asked for, dry run or not: it
+    # is the next thing to work on either way. Nothing is written when there
+    # are no conflicts.
+    def write_conflicts(result, path)
+      return if path.nil?
+
+      conflicts = Conflicts.from_entries(result.conflicts)
+      say "" if options[:report].nil? && options[:import].nil?
+      if conflicts.empty?
+        say "No phone numbers or addresses differ from Givebutter's; no conflict report written"
+      else
+        conflicts.write(path)
+        say "Conflict report written to #{path} (#{count(conflicts.size, 'contact', 'contacts')}); " \
+            "review it, then run: giveluv apply #{path}"
+      end
+    end
+
+    def write_remaining(result, path)
+      return if result.dry_run || result.remaining.empty?
+
+      result.remaining.write(path)
+      say ""
+      say "Remaining report written to #{path} (#{count(result.remaining.size, 'contact', 'contacts')}); " \
+          "review it, then run: giveluv apply #{path}"
+    end
+
+    def summarize_apply(result, rows)
+      say headline(result, "Apply conflict report")
+      say "  Rows             #{number(rows)}"
+      say ""
+      tabulate(result.counts, APPLY_LABELS)
+      say ""
+      tabulate(result.details, APPLY_DETAIL_LABELS)
+    end
+
     def load_config
       config = Config.load(paths.config_file)
       warn "Warning: #{config.path} is readable by other users. Run: chmod 600 #{config.path}" if config.world_readable?
@@ -258,19 +428,25 @@ module Giveluv
       end
     end
 
-    def summarize(result, title)
+    def summarize(result, title, source)
       say headline(result, title)
       say "  Givebutter       #{number(result.givebutter_contacts)} contacts"
-      say "  Shelterluv       #{number(result.people)} people#{since(result)}"
+      say format("  %-16<source>s %<people>s people%<since>s", source: source, people: number(result.people),
+                                                               since: since(result))
       say ""
-      tabulate(result.counts, LABELS)
+      tabulate(result.counts, result.mode == :import ? IMPORT_LABELS : LABELS)
       say ""
       tabulate(result.details, DETAIL_LABELS)
+      return unless result.gifts?
+
+      say ""
+      tabulate(result.gifts, GIFT_LABELS)
+      say format("  %-44<label>s %8<total>s", label: "Gifts recorded, total", total: money(result.gift_total))
     end
 
     def tabulate(totals, labels)
       totals.each do |key, total|
-        say format("  %-22<label>s %8<total>s", label: labels.fetch(key), total: number(total))
+        say format("  %-44<label>s %8<total>s", label: labels.fetch(key), total: number(total))
       end
     end
 
@@ -290,6 +466,11 @@ module Giveluv
 
     def count(value, singular, plural)
       "#{number(value)} #{value == 1 ? singular : plural}"
+    end
+
+    def money(value)
+      whole, cents = format("%.2f", value).split(".")
+      "$#{number(whole)}.#{cents}"
     end
 
     def number(value)

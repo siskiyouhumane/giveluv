@@ -6,6 +6,7 @@ module Giveluv
   module Givebutter
     class ClientTest < Minitest::Test
       CONTACTS = "https://api.givebutter.com/v1/contacts"
+      TRANSACTIONS = "https://api.givebutter.com/v1/transactions"
 
       def setup
         @client = Client.new(api_key: "gb-key")
@@ -110,7 +111,7 @@ module Giveluv
       def test_sets_the_phone_number_as_primary_with_texting_switched_off
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
-        @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[Sam Adopter], texting_off: true)
+        @client.set_phone(build_contact(id: "42"), "+15305550100", names: %w[Sam Adopter], texting_off: true)
 
         assert_requested :put, "#{CONTACTS}/42", body: {
           first_name: "Sam", last_name: "Adopter", sms_opt_in: false,
@@ -121,7 +122,7 @@ module Giveluv
       def test_the_contacts_own_name_rides_along_not_the_persons
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
-        @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[Chris Donor])
+        @client.set_phone(build_contact(id: "42"), "+15305550100", names: %w[Chris Donor])
 
         assert_requested :put, "#{CONTACTS}/42", body: hash_including("first_name" => "Chris", "last_name" => "Donor")
       end
@@ -129,7 +130,7 @@ module Giveluv
       def test_sets_the_address_as_primary_without_mentioning_the_mail_subscription
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
-        @client.add_address(build_contact(id: "42"), build_address(unit: "Apt 4"), names: %w[Pat Adopter],
+        @client.set_address(build_contact(id: "42"), build_address(unit: "Apt 4"), names: %w[Pat Adopter],
                                                                                    country: "US")
 
         assert_requested :put, "#{CONTACTS}/42", body: {
@@ -142,7 +143,7 @@ module Giveluv
       def test_sets_a_phone_number_without_touching_texting_on_an_existing_contact
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
-        @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[Pat Adopter])
+        @client.set_phone(build_contact(id: "42"), "+15305550100", names: %w[Pat Adopter])
 
         assert_requested :put, "#{CONTACTS}/42", body: {
           first_name: "Pat", last_name: "Adopter", phones: [{ value: "+15305550100", is_primary: true }]
@@ -152,7 +153,7 @@ module Giveluv
       def test_adds_a_partial_address_as_it_is
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
-        @client.add_address(build_contact(id: "42"), build_address(state: nil, zip: nil), names: %w[Pat Adopter],
+        @client.set_address(build_contact(id: "42"), build_address(state: nil, zip: nil), names: %w[Pat Adopter],
                                                                                           country: "US")
 
         assert_requested(:put, "#{CONTACTS}/42") do |request|
@@ -161,10 +162,66 @@ module Giveluv
         end
       end
 
+      def test_lists_transactions_page_by_page
+        stub_request(:get, "#{TRANSACTIONS}?page=1&per_page=100")
+          .to_return(json_response({ "data" => [{ "id" => 1, "internal_note" => "Mightycause #7" }],
+                                     "links" => { "next" => "#{TRANSACTIONS}?page=2" } }))
+        stub_request(:get, "#{TRANSACTIONS}?page=2&per_page=100")
+          .to_return(json_response({ "data" => [{ "id" => 2 }], "links" => { "next" => nil } }))
+
+        assert_equal([1, 2], @client.transactions.map { |t| t["id"] })
+      end
+
+      def test_records_a_gift_as_a_transaction_on_the_contact
+        stub = stub_request(:post, TRANSACTIONS).to_return(json_response({ "data" => { "id" => 9 } }))
+        gift = Gift.new(id: "24617235", amount: 25.0, at: Time.new(2026, 12, 1, 20, 0, 37, "-08:00"), payment: "card",
+                        note: "General Fund")
+
+        @client.create_transaction(build_contact(id: "42"), gift, campaign: "YBLI3G")
+
+        assert_requested stub, body: { contact_id: 42, campaign_code: "YBLI3G", amount: 25.0, method: "card",
+                                       transacted_at: "2026-12-02T04:00:37Z",
+                                       internal_note: "Mightycause #24617235: General Fund" }
+      end
+
+      def test_replacing_a_phone_number_removes_the_old_ones_in_the_same_request
+        stub = stub_request(:put, "#{CONTACTS}/42").to_return(json_response({}))
+
+        @client.set_phone(build_contact(id: "42", phones: ["+15305550199", "530-555-0198"]), "+15305550100",
+                          names: %w[Pat Adopter], replace: true)
+
+        assert_requested stub, body: { first_name: "Pat", last_name: "Adopter",
+                                       phones: [{ value: "+15305550100", is_primary: true }],
+                                       remove_phones: ["+15305550199", "530-555-0198"] }
+      end
+
+      def test_replacing_an_address_removes_the_old_ones_by_id
+        stub = stub_request(:put, "#{CONTACTS}/42").to_return(json_response({}))
+        old = [build_givebutter_address(id: "7"), build_givebutter_address(id: nil, line1: "9 Elm St")]
+
+        @client.set_address(build_contact(id: "42", addresses: old), build_address, names: %w[Pat Adopter],
+                                                                                    country: "US", replace: true)
+
+        assert_requested stub, body: { first_name: "Pat", last_name: "Adopter",
+                                       addresses: [{ address_1: "12 Main St", address_2: nil, city: "Yreka",
+                                                     state: "CA", zipcode: "96097", country: "US",
+                                                     is_primary: true }],
+                                       remove_address_ids: [7] }
+      end
+
+      def test_replace_sends_nothing_to_remove_when_the_contact_has_nothing
+        stub = stub_request(:put, "#{CONTACTS}/42").to_return(json_response({}))
+
+        @client.set_phone(build_contact(id: "42"), "+15305550100", names: %w[Pat Adopter], replace: true)
+
+        assert_requested stub, body: { first_name: "Pat", last_name: "Adopter",
+                                       phones: [{ value: "+15305550100", is_primary: true }] }
+      end
+
       def test_a_rejected_phone_number_raises
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response({ "message" => "Invalid phone." }, status: 422))
 
-        error = assert_raises(APIError) { @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[P A]) }
+        error = assert_raises(APIError) { @client.set_phone(build_contact(id: "42"), "+15305550100", names: %w[P A]) }
 
         assert_includes error.message, "Invalid phone."
       end

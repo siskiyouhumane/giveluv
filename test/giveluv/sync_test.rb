@@ -265,7 +265,7 @@ module Giveluv
 
       assert_equal 1, result.counts[:existing]
       assert_empty givebutter.calls
-      assert_equal details(phone_present: 1, address_present: 1), result.details
+      assert_equal details(phone_conflict: 1, address_conflict: 1), result.details
     end
 
     def test_a_contact_with_only_a_phone_number_gets_just_the_address
@@ -276,7 +276,7 @@ module Giveluv
 
       assert_equal 1, result.counts[:updated]
       assert_equal [[:address, "pat@example.com"]], givebutter.calls
-      assert_equal details(phone_present: 1, address_added: 1), result.details
+      assert_equal details(phone_conflict: 1, address_added: 1), result.details
     end
 
     def test_a_contact_with_everything_already_is_left_alone
@@ -519,6 +519,207 @@ module Giveluv
       assert_equal :incremental, @store.last_run.mode
     end
 
+    # -- conflicts ---------------------------------------------------------
+
+    def test_a_contact_with_a_different_phone_and_address_keeps_them_and_is_listed_as_a_conflict
+      contact = build_contact(id: "501", phones: ["+15305550199"],
+                              addresses: [build_givebutter_address(line1: "9 Elm St")])
+      givebutter([contact])
+      pat = person("pat@example.com", added_at: LAST_MONTH, phone: "+15305550100", address: build_address)
+
+      result = sync
+
+      assert_equal 1, result.counts[:existing]
+      assert_empty givebutter.calls
+      assert_equal details(phone_conflict: 1, address_conflict: 1), result.details
+      assert_equal [Sync::Entry.new(person: pat, outcome: :updated, contact: contact,
+                                    changes: Changes.new(tags: [], emails: [], phone: :conflict,
+                                                         address: :conflict))], result.conflicts
+    end
+
+    def test_the_same_phone_and_address_differently_written_are_no_conflict
+      givebutter([build_contact(id: "501", phones: ["530-555-0100"],
+                                addresses: [build_givebutter_address(line1: "12 Main Street", city: "YREKA")])])
+      person("pat@example.com", added_at: LAST_MONTH, phone: "+15305550100", address: build_address)
+
+      result = sync
+
+      assert_equal details(phone_present: 1, address_present: 1), result.details
+      assert_empty result.conflicts
+    end
+
+    def test_a_conflict_on_one_detail_does_not_stop_the_other_being_filled
+      givebutter([build_contact(id: "501", phones: ["+15305550199"])])
+      person("pat@example.com", added_at: LAST_MONTH, phone: "+15305550100", address: build_address,
+                                attributes: ["GT2026"])
+
+      result = sync
+
+      assert_equal 1, result.counts[:updated]
+      assert_equal [[:tags, "pat@example.com"], [:address, "pat@example.com"]], givebutter.calls
+      assert_equal details(tags_added: 1, phone_conflict: 1, address_added: 1), result.details
+      assert_equal 1, result.conflicts.size
+    end
+
+    # -- importing a donor file ----------------------------------------------
+
+    def test_an_import_creates_new_donors_with_the_tags_phone_and_address
+      person("pat@example.com", added_at: LAST_MONTH, phone: "+15305550100", address: build_address,
+                                attributes: ["GT2026"])
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:created]
+      assert_equal [["GT2026"]], givebutter.creations.map(&:tags)
+      assert_equal details(phone_added: 1, address_added: 1), result.details
+    end
+
+    def test_an_import_reads_everyone_and_asks_for_no_dates
+      person("pat@example.com", added_at: THREE_YEARS_AGO)
+      last_run_at(LAST_MONTH)
+
+      result = sync(mode: :import)
+
+      assert_nil result.since
+      assert_equal [[:people, nil]], @shelterluv.queries
+      assert_equal 1, result.counts[:created]
+    end
+
+    def test_an_import_is_recorded_but_does_not_move_the_incremental_watermark
+      last_run_at(LAST_MONTH)
+      person("pat@example.com", added_at: THREE_YEARS_AGO)
+
+      sync(mode: :import)
+
+      assert_equal :import, @store.last_run.mode
+      assert_equal LAST_MONTH, @store.last_sync_started_at
+    end
+
+    # -- gifts ---------------------------------------------------------------
+
+    def test_a_gift_is_recorded_on_the_new_contact
+      pat = person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+
+      result = sync(mode: :import)
+
+      assert_equal gifts(recorded: 1), result.gifts
+      assert_equal [FakeGivebutter::Transaction.new(contact_id: "9001", gift: pat.gift, campaign: "YBLI3G")],
+                   givebutter.gifts
+    end
+
+    def test_a_gift_is_recorded_on_the_matched_contact_and_every_gift_from_a_repeat_donor_counts
+      givebutter([build_contact(id: "501")])
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("2"))
+      entries = []
+
+      result = sync(mode: :import, report: entries)
+
+      assert_equal 1, result.counts[:duplicate]
+      assert_equal gifts(recorded: 2), result.gifts
+      assert_in_delta 50.0, result.gift_total
+      assert_equal %w[501 501], givebutter.gifts.map(&:contact_id)
+      assert_equal %i[recorded recorded], entries.map(&:gift)
+    end
+
+    def test_a_repeat_donors_second_gift_lands_on_the_contact_created_for_the_first
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("2"))
+
+      sync(mode: :import)
+
+      assert_equal %w[9001 9001], givebutter.gifts.map(&:contact_id)
+    end
+
+    def test_a_gift_givebutter_already_holds_by_id_is_left_alone
+      @givebutter = FakeGivebutter.new([], transactions: [{ "internal_note" => "Mightycause #1: General Fund" }])
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+      person("sam@example.com", added_at: LAST_MONTH, gift: gift("2"))
+
+      result = sync(mode: :import)
+
+      assert_equal gifts(recorded: 1, gift_present: 1), result.gifts
+      assert_equal(["2"], givebutter.gifts.map { |t| t.gift.id })
+    end
+
+    def test_a_gift_from_someone_without_a_contact_or_refunded_is_not_recorded
+      person(nil, added_at: LAST_MONTH, gift: gift("1"))
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("2", refund: "$ 25.00"))
+      givebutter.fail_for("sam@example.com", APIError.new(service: "Givebutter", status: 422, body: "No name"))
+      person("sam@example.com", added_at: LAST_MONTH, gift: gift("3"))
+      entries = []
+
+      result = sync(mode: :import, report: entries)
+
+      assert_equal gifts(gift_unattached: 2, gift_refunded: 1), result.gifts
+      assert_empty givebutter.gifts
+      assert_equal %i[gift_unattached gift_refunded gift_unattached], entries.map(&:gift)
+    end
+
+    def test_a_rejected_gift_is_a_warning_and_the_person_still_counts_as_created
+      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422, body: "Bad amount"),
+                          step: :gift)
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+      log = StringIO.new
+
+      result = sync(mode: :import, logger: Logger.new(log))
+
+      assert_equal 1, result.counts[:created]
+      assert_equal gifts(gift_rejected: 1), result.gifts
+      assert_predicate result, :success?
+      assert_includes log.string, "gift rejected: pat@example.com [tracking # 1]: Givebutter responded with HTTP 422"
+      assert_includes log.string, "gift rejected: pat@example.com [tracking # 1]: $25.00 on 2026-12-01"
+      assert_in_delta 0.0, result.gift_total
+    end
+
+    def test_a_dry_run_counts_gifts_without_recording_them
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("2"))
+
+      result = sync(mode: :import, dry_run: true)
+
+      assert_equal gifts(recorded: 2), result.gifts
+      assert_empty givebutter.gifts
+    end
+
+    def test_gifts_need_a_campaign_unless_switched_off
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+
+      error = assert_raises(ConfigError) { sync(mode: :import, campaign: nil) }
+
+      assert_includes error.message, "Pass --campaign CODE"
+      assert_empty givebutter.creations
+      assert_equal 1, sync(mode: :import, campaign: nil, gifts: false).counts[:created]
+    end
+
+    def test_the_campaign_comes_from_the_config_by_default
+      @config = Config.new({ "campaign" => "MRQOQO" })
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+
+      Sync.new(source: @shelterluv, givebutter: givebutter, store: @store, config: @config, mode: :import).call
+
+      assert_equal ["MRQOQO"], givebutter.gifts.map(&:campaign)
+    end
+
+    def test_gifts_can_be_switched_off
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
+
+      result = sync(mode: :import, gifts: false)
+
+      assert_equal gifts, result.gifts
+      refute_predicate result, :gifts?
+      refute_predicate givebutter, :transactions_listed?
+    end
+
+    def test_a_sync_without_gifts_never_reads_transactions
+      adopter("pat@example.com", adopted_at: LAST_MONTH)
+
+      result = sync
+
+      refute_predicate result, :gifts?
+      refute_predicate givebutter, :transactions_listed?
+    end
+
     def test_an_unknown_mode_is_rejected
       assert_raises(ArgumentError) { sync(mode: :sideways) }
     end
@@ -640,9 +841,17 @@ module Giveluv
       Sync::DETAILS.to_h { |detail| [detail, 0] }.merge(given)
     end
 
-    def sync(mode: :full, **)
-      Sync.new(shelterluv: @shelterluv, givebutter: givebutter, store: @store, config: @config,
-               mode: mode, clock: FixedClock.new(now: NOW), **).call
+    def gifts(**given)
+      Sync::GIFTS.to_h { |gift| [gift, 0] }.merge(given)
+    end
+
+    def gift(id, **fields)
+      Gift.new(id: id, amount: 25.0, at: Time.utc(2026, 12, 1), payment: "card", **fields)
+    end
+
+    def sync(mode: :full, campaign: "YBLI3G", **)
+      Sync.new(source: @shelterluv, givebutter: givebutter, store: @store, config: @config,
+               mode: mode, campaign: campaign, clock: FixedClock.new(now: NOW), **).call
     end
   end
 end

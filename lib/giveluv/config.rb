@@ -9,6 +9,7 @@ module Giveluv
     DEFAULTS = {
       "country" => "US",
       "ignore_attributes" => [],
+      "campaign" => nil,
       "shelterluv_url" => "https://new.shelterluv.com/api/v1/",
       "givebutter_url" => "https://api.givebutter.com/v1/"
     }.freeze
@@ -32,6 +33,11 @@ module Giveluv
 
       # Shelterluv addresses carry no country, so this one is sent to Givebutter.
       country: US
+
+      # The code of the Givebutter campaign that gifts from donor files are
+      # recorded under (Campaigns in the dashboard; `giveluv mightycause
+      # --campaign CODE` overrides it). Givebutter requires one.
+      campaign:
     YAML
 
     attr_reader :path
@@ -63,6 +69,12 @@ module Giveluv
     def shelterluv_url = @settings.fetch("shelterluv_url")
     def givebutter_url = @settings.fetch("givebutter_url")
     def country = @settings.fetch("country").to_s
+
+    # The campaign code gifts are recorded under, or nil when none is set.
+    def campaign
+      code = @settings["campaign"].to_s.strip
+      code.empty? ? nil : code
+    end
 
     # Whether a Shelterluv attribute is one the config says to leave out of
     # Givebutter. Matching ignores case.

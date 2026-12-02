@@ -34,13 +34,24 @@ module Giveluv
     class FakeGivebutter
       Creation = Data.define(:person, :tags, :emails)
       Tagging = Data.define(:contact_id, :tags)
-      Phone = Data.define(:contact_id, :number, :names, :texting_off)
-      Address = Data.define(:contact_id, :address, :names, :country)
+      Phone = Data.define(:contact_id, :number, :names, :texting_off, :replace) do
+        def initialize(contact_id:, number:, names:, texting_off:, replace: false) = super
+      end
+      Address = Data.define(:contact_id, :address, :names, :country, :replace) do
+        def initialize(contact_id:, address:, names:, country:, replace: false) = super
+      end
+      Transaction = Data.define(:contact_id, :gift, :campaign)
 
-      attr_reader :creations, :taggings, :phones, :addresses, :calls
+      # `gifts` are the transactions created through this fake.
+      attr_reader :creations, :taggings, :phones, :addresses, :gifts, :calls, :fetched
 
-      def initialize(contacts = [])
+      # `transactions` are the records Givebutter already holds, as its API
+      # lists them: hashes with an "internal_note".
+      def initialize(contacts = [], transactions: [])
         @contacts = contacts
+        @existing_transactions = transactions
+        @gifts = []
+        @fetched = []
         @creations = []
         @taggings = []
         @phones = []
@@ -58,6 +69,25 @@ module Giveluv
       end
 
       def contacts = @contacts.each
+      def transactions_listed? = @transactions_listed == true
+
+      def transactions
+        @transactions_listed = true
+        @existing_transactions.each
+      end
+
+      def create_transaction(contact, gift, campaign:)
+        attempt(:gift, contact.emails.first)
+        @gifts << Transaction.new(contact_id: contact.id, gift: gift, campaign: campaign)
+        nil
+      end
+
+      # One contact by id, or a 404 as the API would answer.
+      def contact(id)
+        @fetched << id.to_s
+        @contacts.find { |contact| contact.id == id.to_s } ||
+          raise(APIError.new(service: "Givebutter", status: 404, body: "Not found"))
+      end
 
       def create_contact(person, tags:, emails: [])
         attempt(:create, person.email)
@@ -72,15 +102,17 @@ module Giveluv
         nil
       end
 
-      def add_phone(contact, number, names:, texting_off: false)
+      def set_phone(contact, number, names:, texting_off: false, replace: false)
         attempt(:phone, contact.emails.first)
-        @phones << Phone.new(contact_id: contact.id, number: number, names: names, texting_off: texting_off)
+        @phones << Phone.new(contact_id: contact.id, number: number, names: names, texting_off: texting_off,
+                             replace: replace)
         nil
       end
 
-      def add_address(contact, address, names:, country:)
+      def set_address(contact, address, names:, country:, replace: false)
         attempt(:address, contact.emails.first)
-        @addresses << Address.new(contact_id: contact.id, address: address, names: names, country: country)
+        @addresses << Address.new(contact_id: contact.id, address: address, names: names, country: country,
+                                  replace: replace)
         nil
       end
 

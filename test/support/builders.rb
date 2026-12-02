@@ -22,9 +22,9 @@ module Giveluv
       end
 
       def build_givebutter_address(line1: "12 Main St", line2: nil, city: "Yreka", state: "CA", zip: "96097",
-                                   country: "USA", primary: true)
-        Givebutter::Address.new(line1: line1, line2: line2, city: city, state: state, zip: zip, country: country,
-                                primary: primary)
+                                   country: "USA", primary: true, id: nil)
+        Givebutter::Address.new(id: id, line1: line1, line2: line2, city: city, state: state, zip: zip,
+                                country: country, primary: primary)
       end
 
       def json_response(body, status: 200, headers: {})

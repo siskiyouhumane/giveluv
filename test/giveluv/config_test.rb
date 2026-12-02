@@ -14,6 +14,12 @@ module Giveluv
       FileUtils.remove_entry(@dir)
     end
 
+    def test_the_campaign_is_optional_and_trimmed
+      assert_nil Config.new.campaign
+      assert_nil Config.new({ "campaign" => " " }).campaign
+      assert_equal "YBLI3G", Config.new({ "campaign" => " YBLI3G " }).campaign
+    end
+
     def test_reads_api_keys_from_the_file
       write_config("shelterluv_api_key: sl-file\ngivebutter_api_key: gb-file\n")
       config = Config.load(@path, env: {})

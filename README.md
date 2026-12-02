@@ -1,7 +1,8 @@
 # giveluv
 
 Syncs people from [Shelterluv](https://www.shelterluv.com) into
-[Givebutter](https://givebutter.com) contacts.
+[Givebutter](https://givebutter.com) contacts, and loads donors from
+[Mightycause](https://www.mightycause.com) donation exports the same way.
 
 - Reads every person in Shelterluv: adopters, fosters, volunteers, donors,
   anyone with a record.
@@ -20,6 +21,12 @@ Syncs people from [Shelterluv](https://www.shelterluv.com) into
   from the APIs or from exported files, and a CSV ready for Givebutter's
   contact importer.
 - Skips any address on a hand-edited exclusion list.
+- Imports the donors in a Mightycause donations CSV, deduped by email the
+  same way and tagged as asked, and records each gift as a transaction on
+  the donor's contact, once. Where the file's phone number or address
+  differs from the contact's, a conflict report is written for a person to
+  go through, and `giveluv apply` makes the changes they keep. See
+  [Importing Mightycause donors](#importing-mightycause-donors).
 
 ## Install
 
@@ -67,6 +74,7 @@ shelterluv_api_key:
 givebutter_api_key:
 ignore_attributes: []        # Shelterluv attributes that should not become tags
 country: US                  # sent with addresses; Shelterluv stores none
+campaign:                    # Givebutter campaign code that imported gifts are recorded under
 ```
 
 ### Exclusions
@@ -92,13 +100,23 @@ giveluv incremental                # sync people added or adopting since the pre
 giveluv status                     # last sync and file locations
 giveluv review review.csv --shelterluv people.xlsx --givebutter contacts.csv companies.csv
                                    # the report, from exported files instead of the APIs
+giveluv mightycause Donations.csv --tag GT2026 --report review.csv
+                                   # what loading a Mightycause export would do
+giveluv mightycause Donations.csv --tag GT2026
+                                   # load the donors and their gifts, and write Donations-conflicts.csv
+giveluv apply Donations-conflicts.csv
+                                   # after reviewing it: replace the phones and addresses it keeps
 ```
 
 | Option | Commands | Effect |
 | --- | --- | --- |
 | `--shelterluv FILE...` | `full` | Reads people from Shelterluv custom reports instead of the Shelterluv API. Givebutter is still read and written through its API. |
-| `--dry-run`, `-n` | `full`, `incremental` | Summarizes what would happen. Changes nothing in Givebutter or the database. |
-| `--report FILE` | `full`, `incremental` | Like `--dry-run`, and also writes a CSV to FILE with one row per person. |
+| `--tag TAG` | `mightycause` | Tags every donor in the file with TAG. Repeat it for more than one tag. |
+| `--no-contributions` | `mightycause` | Loads the donors without recording their gifts. |
+| `--campaign CODE` | `mightycause` | The Givebutter campaign the gifts are recorded under. Defaults to `campaign` in `config.yml`; one or the other is required. |
+| `--conflicts FILE` | `full`, `incremental`, `mightycause`, `apply` | Writes the phone numbers and addresses that differ from the matched contact's to FILE. `mightycause` writes one anyway, next to its input; `apply` writes the rows it didn't apply. |
+| `--dry-run`, `-n` | `full`, `incremental`, `mightycause`, `apply` | Summarizes what would happen. Changes nothing in Givebutter or the database. |
+| `--report FILE` | `full`, `incremental`, `mightycause` | Like `--dry-run`, and also writes a CSV to FILE with one row per person. |
 | `--import FILE` | all | Like `--dry-run`, and also writes the contacts the sync would create to FILE for Givebutter's contact importer. The report then lists only the people left out. |
 | `--emails-only` | all | Leaves phone numbers and addresses out of the `--import` file. |
 | `--verbose` | all | Logs each person to stderr. |
@@ -168,6 +186,134 @@ file. Each row then has just the name, email, email subscription status and
 tags, so contacts can be loaded now and a later sync, with API access, can
 fill in the rest.
 
+### Importing Mightycause donors
+
+```sh
+giveluv mightycause ~/Downloads/Donations_2026-12-02.csv --tag GT2026 --report ~/Desktop/review.csv
+giveluv mightycause ~/Downloads/Donations_2026-12-02.csv --tag GT2026
+```
+
+`mightycause` reads the donations CSV that Mightycause's dashboard exports
+and loads the donors into Givebutter exactly as a sync loads Shelterluv
+people: deduped by email against every contact, new donors created
+subscribed with their phone number and address, matched contacts given only
+what they lack. Whatever Givebutter already holds is kept. The review report
+has the same columns as a sync's, with **Mightycause ID** (the donation's
+tracking number) in place of the Shelterluv ID. Run it with `--report`
+first and read the CSV before running it for real.
+
+Every donor in the file gets the `--tag` tags, new or matched. Pass the file
+before the options, and repeat `--tag` for more than one tag.
+
+Each row of the file is one gift. A donor who gave twice is loaded from
+their first row and the second is reported as a duplicate. Anonymous gifts
+have "Anonymous" for a name and email and are reported as having no usable
+email, as are offline gifts entered without one; none of those is loaded.
+Rows that aren't people (a donation jar, a prize) have no email either and
+are skipped the same way; one that carries an organization's email will be
+created as a contact unless the address is put on the exclusion list first.
+
+The file needs **Tracking #**, **Donor First Name**, **Donor Last Name** and
+**Email** columns. **Address**, **City**, **State**, **Zip** and the
+**Primary Phone Number** column (Mightycause suffixes it with a form field
+id) are used when present. The country is the configured one, not the file's.
+
+An import is recorded in the database as a run of mode `import`, but it
+doesn't move the watermark `giveluv incremental` starts from, since it read
+nothing from Shelterluv.
+
+### Recording the gifts
+
+Every row of the file is a gift, and `mightycause` records each one as a
+transaction on the donor's Givebutter contact, the one just created or the
+one the email matched, so the donor's giving history in Givebutter includes
+it. Givebutter files every transaction under a campaign, so one must be
+named: `--campaign CODE`, or `campaign:` in `config.yml` for every future
+import. Campaign codes are shown under Campaigns in the Givebutter
+dashboard (a "collect" campaign such as a general Donations page suits
+gifts that came in elsewhere). The transaction carries the gift's **Amount** (what the donor gave,
+before Mightycause's fee), its **Date** and **Time (Pacific)** converted to
+UTC, its **Payment Method** as one of Givebutter's (credit card is `card`,
+bank account `ach`, check, cash; anything else `other`), and an internal
+note such as:
+
+```
+Mightycause #24617235: North State Giving Tuesday 2026; General Fund; In memory of Zazu
+```
+
+The tracking number at the front of the note is how giveluv knows a gift is
+already in Givebutter: before recording anything it reads the account's
+transactions, and a gift whose number it finds is left alone. So running
+the same export twice, or next month's export that overlaps this one, adds
+nothing twice. The review report shows each gift's amount and date and what
+would happen to it, and the summary counts gifts recorded, already there,
+not recorded for want of a contact (anonymous donors and rows without an
+email), refunded, and rejected by Givebutter. A rejected gift is a warning;
+the next run tries it again. `--no-contributions` loads the donors only.
+
+Designations ("General Fund", "Spay & Neuter Clinic Support") go into the
+note, not into Givebutter's funds, since the file has no fund codes. Dates
+are taken as US Pacific time, which is how Mightycause stamps them.
+
+**Check the first real import's gifts in Givebutter.** Givebutter's API
+documents the transaction fields without describing them, so look at one
+recorded gift: its amount, date, payment method and note, and whether the
+contact's giving total includes it.
+
+### Settling conflicts
+
+A donor has often just typed a phone number or address that differs from
+the one on their Givebutter contact. Neither run touches it; instead
+`mightycause` writes a **conflict report**, `Donations-conflicts.csv` next
+to the input (or wherever `--conflicts FILE` says), on a dry run as much as
+a real one. A sync writes one too when given `--conflicts`. The same place
+or number spelled differently ("Mount Shasta" and "Mt. Shasta", "Street" and
+"St", "(530) 555-0100" and "530-555-0100") is no conflict.
+
+One row per contact:
+
+| Column | Contents |
+| --- | --- |
+| Givebutter ID, Givebutter name | The contact. A name unlike the donor's means a shared email: look twice. |
+| Email, First name, Last name | The donor, as the file has them |
+| New phone | The file's number, when it differs; blank when it agrees |
+| Givebutter phone | The number or numbers the contact holds now |
+| New street, New unit, New city, New state, New ZIP | The file's address, when it differs |
+| Givebutter address | The address or addresses the contact holds now |
+| Source ID | The donation's tracking number |
+| Note | Blank; `apply` writes here why a row wasn't applied |
+
+Go through the file in a spreadsheet. Delete the rows that shouldn't change.
+Blank **New phone** or **New street** to keep one detail and change the
+other. Correct a value if the donor mistyped it. Then:
+
+```sh
+giveluv apply ~/Downloads/Donations_2026-12-02-conflicts.csv --dry-run
+giveluv apply ~/Downloads/Donations_2026-12-02-conflicts.csv
+```
+
+For each row, `apply` reads the contact from Givebutter and checks that its
+phone numbers (for a new phone) or addresses (for a new address) still read
+as the report's Givebutter columns say. If so, the new value replaces them:
+Givebutter is sent the new phone or address and told to remove the old
+ones, so a contact with two numbers ends up with one. A row is held back,
+untouched, when the contact has changed since the report, when the new
+phone can't be read or the new address has no city, state or ZIP, when the
+contact is a company or has gone, or when Givebutter rejects the change.
+The held rows are written, with the contact's current details and a Note
+saying why, to `...-remaining.csv` next to the input (or `--conflicts
+FILE`). Look through that file and run `giveluv apply` on it; a detail that
+was applied is blanked in it so only what is left gets done.
+
+`apply` exits non-zero only when Givebutter rejected a change. With
+`--dry-run` every check is made and nothing is changed or written.
+
+**Check the first real `apply` in Givebutter.** A replacement sends the new
+phone number or address together with `remove_phones` or
+`remove_address_ids` for the old ones, which Givebutter's API documents but
+doesn't describe. Look at one replaced contact to confirm the old value is
+gone and the new one is primary.
+
 ### Reviewing before a real run
 
 ```sh
@@ -180,16 +326,18 @@ person, in the order Shelterluv returned them (most recently added first):
 | Column | Contents |
 | --- | --- |
 | Action | `Create`, `Update`, `Skip` or `Failed` |
-| Reason | Why, in a sentence: "Not in Givebutter yet; new contact, subscribed", "Already in Givebutter with nothing to add", ... |
+| Reason | Why, in a sentence: "Not in Givebutter yet; new contact, subscribed", "Already in Givebutter; changed as marked", ... |
 | First name, Last name, Email, Secondary email | As Shelterluv has them, except that a name typed in capitals throughout is written in title case. An unusable email is shown as typed. |
 | Phone | The normalized number, written as `(530) 555-0100`. An unusable one is shown as typed and marked `(not usable)`. |
 | Street, Unit, City, State, ZIP | The address Shelterluv has |
 | Attributes | The person's Shelterluv attributes |
 | Tags to add | The attributes the contact doesn't already carry as tags |
 | Emails to add | On a `Create` row, the person's secondary email, when no contact has it |
-| Phone change, Address change | `Add`, `Givebutter has one already`, `Not usable`, `Not added to a company`, or blank when Shelterluv has none |
-| Shelterluv ID | The person's internal ID |
+| Phone change, Address change | `Add`, `Givebutter has it already`, `Differs; see the conflict report`, `Not usable`, `Not added to a company`, or blank when the source has none |
+| Amount, Gift date, Gift | On a Mightycause import, the row's gift and what happens to it: `Record`, `Already in Givebutter`, `Not recorded: no contact`, `Refunded; not recorded`, `Givebutter rejected it` |
+| Shelterluv ID | The person's internal ID (**Mightycause ID**, the donation's tracking number, on an import) |
 | Givebutter ID, Givebutter name | The contact the email matched, when there is one. A different name here means the email is shared, or the contact is a company. |
+| Givebutter phone, Givebutter address | What the matched contact holds now, so a difference can be judged |
 | Matched on | `Primary email` or `Secondary email`: which of the person's emails found the contact. Secondary matches deserve a second look. |
 
 On a `Skip` row the change columns are blank: the phone and address are there
@@ -214,8 +362,9 @@ Every person read from Shelterluv ends up in exactly one row of the summary:
 | Failed | Givebutter rejected the contact; see the warning for why |
 
 Below those rows the summary counts contacts tagged, secondary emails set,
-phone numbers and addresses added, already there, rejected by Givebutter, and
-unusable, across created and updated contacts alike.
+phone numbers and addresses added, already there, differing (the conflict
+report), rejected by Givebutter, and unusable, across created and updated
+contacts alike.
 
 ### How a contact is created
 
@@ -308,8 +457,9 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
   surrendered an animal. Unsubscribing in Givebutter sticks: giveluv never
   touches an existing contact's subscriptions.
 - **Givebutter wins.** A contact with a phone number or address keeps it;
-  Shelterluv's is not added alongside, even when it differs. Correct the
-  contact in Givebutter if Shelterluv is right. Nothing is ever removed.
+  the source's is not added alongside, even when it differs. Only
+  `giveluv apply`, fed a conflict report a person has gone through, replaces
+  anything, and only a phone number or address.
 - **Corrections are invisible to `incremental`.** Shelterluv's feed filters
   people by when they were added, or adopted, not by when the record changed.
   Run `giveluv full` now and then to pick up corrections.
