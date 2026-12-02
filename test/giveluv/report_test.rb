@@ -5,7 +5,7 @@ require "test_helper"
 module Giveluv
   class ReportTest < Minitest::Test
     def setup
-      @report = Report.new(months: 24)
+      @report = Report.new
     end
 
     def test_an_empty_report_is_just_the_header_row
@@ -13,13 +13,17 @@ module Giveluv
       assert_equal 0, @report.size
     end
 
-    def test_a_row_carries_the_action_the_reason_and_the_adopters_details
-      person = build_person(id: "1503822", email: "pat@example.com", phone: "+15305550100",
-                            address: build_address(unit: "Apt 4"))
-      @report << entry(person, :created_active)
+    def test_a_row_carries_the_action_the_reason_the_persons_details_and_the_changes
+      person = build_person(id: "1503822", emails: %w[pat@example.com pat@work.test], phone: "+15305550100",
+                            address: build_address(unit: "Apt 4"), attributes: %w[Foster Volunteer])
+      changes = Changes.new(tags: %w[Foster Volunteer], emails: ["pat@work.test"], phone: :add,
+                            address: :add)
+      @report << entry(person, :created, changes: changes)
 
-      assert_equal ["Create, subscribed", "Adopted in the last 24 months", "Pat", "Adopter", "pat@example.com",
-                    "(530) 555-0100", "12 Main St", "Apt 4", "Yreka", "CA", "96097", "1503822", nil],
+      assert_equal ["Create", "Not in Givebutter yet; new contact, subscribed", "Pat", "Adopter",
+                    "pat@example.com", "pat@work.test", "(530) 555-0100", "12 Main St", "Apt 4", "Yreka", "CA", "96097",
+                    "Foster, Volunteer", "Foster, Volunteer", "pat@work.test", "Add", "Add", "1503822",
+                    nil, nil, nil],
                    rows.last
     end
 
@@ -27,30 +31,56 @@ module Giveluv
       Sync::OUTCOMES.each { |outcome| @report << entry(build_person, outcome) }
 
       expected = [
-        ["Create, subscribed", "Adopted in the last 24 months"],
-        ["Create, unsubscribed", "Last adopted more than 24 months ago"],
-        ["Update", "Already in Givebutter with the tag; phone and address refreshed from Shelterluv"],
-        ["Skip", "Already in Givebutter without the tag; left alone"],
+        ["Create", "Not in Givebutter yet; new contact, subscribed"],
+        ["Update", "Already in Givebutter; its blanks are filled as marked"],
+        ["Skip", "Already in Givebutter with nothing to add"],
         ["Skip", "On the exclusion list"],
         ["Skip", "No usable email address"],
-        ["Skip", "Same email as an earlier adopter in this list"],
+        ["Skip", "Same email as an earlier person in this list"],
+        ["Skip", "No name in Shelterluv"],
         ["Failed", "Givebutter rejected the contact"]
       ]
 
       assert_equal(expected, rows.drop(1).map { |row| row.first(2) })
     end
 
-    def test_reasons_use_the_reports_own_window
-      report = Report.new(months: 36)
-      report << entry(build_person, :created_inactive)
+    def test_a_matched_contacts_givebutter_id_and_name_are_shown
+      @report << entry(build_person, :existing, contact: build_contact(id: "4821", first_name: "Chris",
+                                                                       last_name: "Donor"))
 
-      assert_includes report.to_csv, "Last adopted more than 36 months ago"
+      assert_equal "4821", cell("Givebutter ID")
+      assert_equal "Chris Donor", cell("Givebutter name")
     end
 
-    def test_a_matched_contacts_givebutter_id_is_shown
-      @report << entry(build_person, :existing, contact: build_contact(id: "4821"))
+    def test_the_email_the_contact_was_matched_on_is_named
+      person = build_person(emails: %w[pat@example.com pat@work.test])
+      @report << entry(person, :existing, contact: build_contact, matched_on: "pat@example.com")
+      @report << entry(person, :existing, contact: build_contact, matched_on: "pat@work.test")
+      @report << entry(person, :created)
 
-      assert_equal "4821", rows.last.last
+      assert_equal(["Primary email", "Secondary email", nil], rows.drop(1).map { |row| row[column("Matched on")] })
+    end
+
+    def test_each_kind_of_change_has_its_own_wording
+      @report << entry(build_person, :updated,
+                       changes: Changes.new(tags: [], emails: [], phone: :present, address: :none))
+      @report << entry(build_person, :updated,
+                       changes: Changes.new(tags: ["Foster"], emails: [], phone: :unusable,
+                                            address: :skipped))
+
+      assert_equal([[nil, "Givebutter has one already", nil], ["Foster", "Not usable", "Not added to a company"]],
+                   rows.drop(1).map do |row|
+                     row.values_at(column("Tags to add"), column("Phone change"),
+                                   column("Address change"))
+                   end)
+    end
+
+    def test_a_skipped_person_has_no_change_columns
+      @report << entry(build_person, :excluded)
+
+      assert_equal [nil, nil, nil], rows.last.values_at(*["Tags to add", "Phone change", "Address change"].map do |h|
+        column(h)
+      end)
     end
 
     def test_an_unusable_email_is_shown_as_shelterluv_has_it
@@ -60,7 +90,7 @@ module Giveluv
     end
 
     def test_an_adopter_without_an_address_or_phone_leaves_those_columns_blank
-      @report << entry(build_person, :created_active)
+      @report << entry(build_person, :created)
 
       assert_equal [nil] * 6, rows.last.values_at(*%w[Phone Street Unit City State ZIP].map { |h| column(h) })
     end
@@ -77,19 +107,19 @@ module Giveluv
     end
 
     def test_a_north_american_phone_number_is_written_readably
-      @report << entry(build_person(phone: "+15305550100"), :created_active)
+      @report << entry(build_person(phone: "+15305550100"), :created)
 
       assert_equal "(530) 555-0100", cell("Phone")
     end
 
     def test_an_unusable_phone_number_is_shown_as_shelterluv_has_it_and_marked
-      @report << entry(build_person(phone: nil, raw_phone: "555-0100"), :created_active)
+      @report << entry(build_person(phone: nil, raw_phone: "555-0100"), :created)
 
       assert_equal "555-0100 (not usable)", cell("Phone")
     end
 
     def test_ordinary_values_are_left_alone
-      @report << entry(build_person(first_name: "Anne-Marie", last_name: "O'Brien, Jr."), :created_active)
+      @report << entry(build_person(first_name: "Anne-Marie", last_name: "O'Brien, Jr."), :created)
 
       assert_equal "Anne-Marie", cell("First name")
       assert_equal "O'Brien, Jr.", cell("Last name")
@@ -103,7 +133,7 @@ module Giveluv
     end
 
     def test_write_saves_utf8_with_a_byte_order_mark_for_excel
-      @report << entry(build_person(first_name: "Zoë"), :created_active)
+      @report << entry(build_person(first_name: "Zoë"), :created)
 
       Dir.mktmpdir("giveluv-report") do |dir|
         path = File.join(dir, "review.csv")
@@ -117,21 +147,21 @@ module Giveluv
     end
 
     def test_only_and_except_split_the_report_by_outcome
-      @report << entry(build_person(id: "1"), :created_active) << entry(build_person(id: "2"), :existing) <<
-        entry(build_person(id: "3"), :created_inactive)
+      @report << entry(build_person(id: "1"), :created) << entry(build_person(id: "2"), :existing) <<
+        entry(build_person(id: "3"), :updated)
 
-      kept = @report.only(:created_active, :created_inactive)
-      rest = @report.except(:created_active, :created_inactive)
+      kept = @report.only(:created, :updated)
+      rest = @report.except(:created, :updated)
 
       assert_equal(%w[1 3], kept.entries.map { |e| e.person.id })
       assert_equal(%w[2], rest.entries.map { |e| e.person.id })
-      assert_equal [24, 24, 3], [kept.months, rest.months, @report.size]
+      assert_equal 3, @report.size
     end
 
     private
 
-    def entry(person, outcome, contact: nil)
-      Sync::Entry.new(person: person, outcome: outcome, contact: contact)
+    def entry(person, outcome, contact: nil, matched_on: nil, changes: nil)
+      Sync::Entry.new(person: person, outcome: outcome, contact: contact, matched_on: matched_on, changes: changes)
     end
 
     def rows

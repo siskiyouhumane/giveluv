@@ -10,7 +10,7 @@ module Giveluv
   # Givebutter. The newest one is the watermark an incremental sync starts from.
   class Store
     MIGRATIONS = [
-      <<~SQL
+      <<~SQL,
         CREATE TABLE runs (
           id          INTEGER PRIMARY KEY,
           mode        TEXT NOT NULL,
@@ -20,9 +20,23 @@ module Giveluv
           counts      TEXT NOT NULL DEFAULT '{}'
         );
       SQL
+      # Syncs no longer have an active window, so the months column goes.
+      <<~SQL
+        CREATE TABLE runs_without_months (
+          id          INTEGER PRIMARY KEY,
+          mode        TEXT NOT NULL,
+          started_at  TEXT NOT NULL,
+          finished_at TEXT NOT NULL,
+          counts      TEXT NOT NULL DEFAULT '{}'
+        );
+        INSERT INTO runs_without_months (id, mode, started_at, finished_at, counts)
+          SELECT id, mode, started_at, finished_at, counts FROM runs;
+        DROP TABLE runs;
+        ALTER TABLE runs_without_months RENAME TO runs;
+      SQL
     ].freeze
 
-    Run = Data.define(:mode, :started_at, :finished_at, :months, :counts)
+    Run = Data.define(:mode, :started_at, :finished_at, :counts)
 
     # Opens the store, yields it, and closes it afterwards. Without a block
     # the caller owns the store and must close it.
@@ -48,11 +62,11 @@ module Giveluv
       @db.close unless @db.closed?
     end
 
-    def record_run(mode:, started_at:, finished_at:, months:, counts:)
-      values = [mode.to_s, stamp(started_at), stamp(finished_at), months, JSON.generate(counts)]
+    def record_run(mode:, started_at:, finished_at:, counts:)
+      values = [mode.to_s, stamp(started_at), stamp(finished_at), JSON.generate(counts)]
       @db.execute(<<~SQL, values)
-        INSERT INTO runs (mode, started_at, finished_at, months, counts)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO runs (mode, started_at, finished_at, counts)
+        VALUES (?, ?, ?, ?)
       SQL
     end
 
@@ -68,7 +82,6 @@ module Giveluv
         mode: row["mode"].to_sym,
         started_at: Time.iso8601(row["started_at"]),
         finished_at: Time.iso8601(row["finished_at"]),
-        months: row["months"],
         counts: JSON.parse(row["counts"])
       )
     end

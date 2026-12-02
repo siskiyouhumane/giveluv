@@ -50,6 +50,74 @@ module Giveluv
         refute contact.tagged?("giveluv-active")
       end
 
+      def test_phones_are_collected_primary_first_as_givebutter_writes_them
+        contact = Contact.from_api("primary_phone" => "+15305550100",
+                                   "phones" => [{ "value" => "(530) 555-0101" }, { "value" => "+15305550100" }, "x"])
+
+        assert_equal ["+15305550100", "(530) 555-0101", "x"], contact.phones
+        assert_empty Contact.from_api("primary_phone" => nil, "phones" => nil).phones
+      end
+
+      def test_phone_and_address_say_whether_the_contact_has_any
+        contact = build_contact(phones: ["garbage"], addresses: [build_givebutter_address])
+
+        assert_predicate contact, :phone?
+        assert_predicate contact, :address?
+        refute_predicate build_contact, :phone?
+        refute_predicate build_contact, :address?
+      end
+
+      def test_addresses_are_read_as_givebutter_sends_them
+        contact = Contact.from_api("addresses" => [{ "address_1" => "12 Main St.", "address_2" => "", "city" => "Yreka",
+                                                     "state" => "CA", "zipcode" => "96097-1234", "country" => "USA",
+                                                     "is_primary" => true }, "not a hash"])
+
+        assert_equal [Address.new(line1: "12 Main St.", line2: nil, city: "Yreka", state: "CA", zip: "96097-1234",
+                                  country: "USA", primary: true)], contact.addresses
+      end
+
+      def test_names_for_update_use_the_contacts_own_name_when_it_has_a_last_name
+        contact = build_contact(first_name: "Chris", last_name: "Donor")
+
+        assert_equal %w[Chris Donor], contact.names_for_update(build_person)
+      end
+
+      def test_names_for_update_split_a_whole_name_held_in_the_first_name_field
+        contact = build_contact(first_name: "Jack & Patricia Graham", last_name: "")
+
+        assert_equal ["Jack & Patricia", "Graham"], contact.names_for_update(build_person)
+      end
+
+      def test_names_for_update_fall_back_to_the_persons_last_name_for_a_one_word_contact
+        assert_equal %w[Cher Adopter], build_contact(first_name: "Cher", last_name: "").names_for_update(build_person)
+        assert_equal %w[Pat Adopter], build_contact(first_name: "", last_name: " ").names_for_update(build_person)
+      end
+
+      def test_names_for_update_cope_with_a_blank_first_name_too
+        assert_equal %w[Jack Graham],
+                     build_contact(first_name: "", last_name: "Jack Graham").names_for_update(build_person)
+        assert_equal %w[Pat Graham], build_contact(first_name: "", last_name: "Graham").names_for_update(build_person)
+      end
+
+      def test_names_for_update_are_nil_when_no_pair_can_be_made
+        assert_nil build_contact(first_name: "Cher", last_name: "").names_for_update(build_person(last_name: ""))
+        assert_nil build_contact(first_name: "", last_name: "Graham").names_for_update(build_person(first_name: ""))
+        assert_nil build_contact(first_name: "", last_name: "").names_for_update(build_person(first_name: "",
+                                                                                              last_name: ""))
+      end
+
+      def test_company_contacts_are_recognised
+        assert_predicate Contact.from_api("type" => "company"), :company?
+        refute_predicate Contact.from_api("type" => "individual"), :company?
+        refute_predicate Contact.from_api({}), :company?
+      end
+
+      def test_missing_tags_ignores_case
+        contact = build_contact(tags: %w[Donor giveluv])
+
+        assert_equal ["Foster"], contact.missing_tags(%w[GiveLuv Foster donor])
+      end
+
       def test_subscription_is_read_from_booleans_and_their_string_forms
         [true, "true", 1, "1"].each do |value|
           assert_predicate Contact.from_api("is_email_subscribed" => value), :subscribed?, value.inspect

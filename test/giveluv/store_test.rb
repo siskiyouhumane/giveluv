@@ -21,14 +21,13 @@ module Giveluv
     end
 
     def test_records_a_run_and_reads_it_back
-      record_run(mode: :full, started_at: NOON, months: 36, counts: { created_active: 3 })
+      record_run(mode: :full, started_at: NOON, counts: { created: 3 })
       run = @store.last_run
 
       assert_equal :full, run.mode
       assert_equal NOON, run.started_at
       assert_equal NOON + 90, run.finished_at
-      assert_equal 36, run.months
-      assert_equal({ "created_active" => 3 }, run.counts)
+      assert_equal({ "created" => 3 }, run.counts)
     end
 
     def test_the_watermark_is_the_start_of_the_newest_run
@@ -59,7 +58,7 @@ module Giveluv
         path = File.join(dir, "nested", "state", "giveluv.db")
 
         Store.open(path) do |store|
-          store.record_run(mode: :full, started_at: NOON, finished_at: NOON, months: 24, counts: {})
+          store.record_run(mode: :full, started_at: NOON, finished_at: NOON, counts: {})
         end
 
         Store.open(path) { |store| assert_equal NOON, store.last_sync_started_at }
@@ -83,8 +82,8 @@ module Giveluv
 
     private
 
-    def record_run(mode: :full, started_at: NOON, months: 24, counts: {})
-      @store.record_run(mode: mode, started_at: started_at, finished_at: started_at + 90, months: months,
+    def record_run(mode: :full, started_at: NOON, counts: {})
+      @store.record_run(mode: mode, started_at: started_at, finished_at: started_at + 90,
                         counts: counts)
     end
   end

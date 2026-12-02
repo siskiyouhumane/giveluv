@@ -3,38 +3,46 @@
 module Giveluv
   module TestSupport
     # Stands in for Shelterluv::Client. Each person is registered with the
-    # time of their most recent adoption, which is what the real API's
-    # `from` filter compares against.
+    # time they were added and, if they adopted, the time of their most
+    # recent adoption, which is what the real API's `from` filter compares
+    # against on each feed.
     class FakeShelterluv
       attr_reader :queries
 
       def initialize
-        @adoptions = []
+        @records = []
         @queries = []
       end
 
-      def add(person, adopted_at:)
-        @adoptions << [person, adopted_at]
+      def add(person, adopted_at: nil, added_at: adopted_at)
+        @records << [person, added_at, adopted_at]
         self
       end
 
+      def people(since: nil)
+        @queries << [:people, since]
+        @records.select { |_, added_at, _| since.nil? || added_at >= since }.map(&:first).each
+      end
+
       def adopters(since: nil)
-        @queries << since
-        @adoptions.select { |_, adopted_at| since.nil? || adopted_at >= since }.map(&:first).each
+        @queries << [:adopters, since]
+        @records.select { |_, _, adopted_at| adopted_at && (since.nil? || adopted_at >= since) }.map(&:first).each
       end
     end
 
     # Stands in for Givebutter::Client, recording every write it is asked to make.
     class FakeGivebutter
-      Creation = Data.define(:person, :tags, :subscribed)
-      Phone = Data.define(:contact_id, :person)
-      Address = Data.define(:contact_id, :person, :country, :unsubscribe_mail)
+      Creation = Data.define(:person, :tags, :emails)
+      Tagging = Data.define(:contact_id, :tags)
+      Phone = Data.define(:contact_id, :number, :names, :texting_off)
+      Address = Data.define(:contact_id, :address, :names, :country)
 
-      attr_reader :creations, :phones, :addresses, :calls
+      attr_reader :creations, :taggings, :phones, :addresses, :calls
 
       def initialize(contacts = [])
         @contacts = contacts
         @creations = []
+        @taggings = []
         @phones = []
         @addresses = []
         @calls = []
@@ -42,8 +50,8 @@ module Giveluv
         @next_id = 9000
       end
 
-      # Makes one step raise `error` for the person with this email. The
-      # step is :create (the default), :phone or :address.
+      # Makes one step raise `error` for the contact with this email. The
+      # step is :create (the default), :tags, :phone or :address.
       def fail_for(email, error, step: :create)
         @errors[step][email] = error
         self
@@ -51,31 +59,36 @@ module Giveluv
 
       def contacts = @contacts.each
 
-      def create_contact(person, tags:, subscribed:)
-        attempt(:create, person)
-        @creations << Creation.new(person: person, tags: tags, subscribed: subscribed)
+      def create_contact(person, tags:, emails: [])
+        attempt(:create, person.email)
+        @creations << Creation.new(person: person, tags: tags, emails: emails)
         Givebutter::Contact.new(id: (@next_id += 1).to_s, first_name: person.first_name, last_name: person.last_name,
-                                emails: [person.email], tags: tags, subscribed: subscribed)
+                                emails: [person.email, *emails], tags: tags, subscribed: true)
       end
 
-      def add_phone(contact, person)
-        attempt(:phone, person)
-        @phones << Phone.new(contact_id: contact.id, person: person)
+      def add_tags(contact, tags)
+        attempt(:tags, contact.emails.first)
+        @taggings << Tagging.new(contact_id: contact.id, tags: tags)
         nil
       end
 
-      def add_address(contact, person, country:, unsubscribe_mail: false)
-        attempt(:address, person)
-        @addresses << Address.new(contact_id: contact.id, person: person, country: country,
-                                  unsubscribe_mail: unsubscribe_mail)
+      def add_phone(contact, number, names:, texting_off: false)
+        attempt(:phone, contact.emails.first)
+        @phones << Phone.new(contact_id: contact.id, number: number, names: names, texting_off: texting_off)
+        nil
+      end
+
+      def add_address(contact, address, names:, country:)
+        attempt(:address, contact.emails.first)
+        @addresses << Address.new(contact_id: contact.id, address: address, names: names, country: country)
         nil
       end
 
       private
 
-      def attempt(step, person)
-        @calls << [step, person.email]
-        error = @errors[step][person.email]
+      def attempt(step, email)
+        @calls << [step, email]
+        error = @errors[step][email]
         raise error if error
       end
     end

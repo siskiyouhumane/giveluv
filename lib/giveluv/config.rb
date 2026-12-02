@@ -7,9 +7,8 @@ module Giveluv
   # variable wins over the file, so the file can be omitted entirely.
   class Config
     DEFAULTS = {
-      "active_months" => 24,
-      "tag" => "giveluv",
       "country" => "US",
+      "ignore_attributes" => [],
       "shelterluv_url" => "https://new.shelterluv.com/api/v1/",
       "givebutter_url" => "https://api.givebutter.com/v1/"
     }.freeze
@@ -28,13 +27,8 @@ module Giveluv
       shelterluv_api_key:
       givebutter_api_key:
 
-      # Adopters whose latest adoption is older than this many months are
-      # created in Givebutter unsubscribed, so they stay out of appeals.
-      active_months: 24
-
-      # The tag giveluv puts on the contacts it creates. A contact carrying it
-      # has its phone and address kept current from Shelterluv on every sync.
-      tag: giveluv
+      # Shelterluv attributes that should not become Givebutter tags.
+      ignore_attributes: []
 
       # Shelterluv addresses carry no country, so this one is sent to Givebutter.
       country: US
@@ -68,14 +62,12 @@ module Giveluv
     def givebutter_api_key = api_key("givebutter_api_key")
     def shelterluv_url = @settings.fetch("shelterluv_url")
     def givebutter_url = @settings.fetch("givebutter_url")
-    def tag = @settings.fetch("tag").to_s
     def country = @settings.fetch("country").to_s
 
-    def active_months
-      months = Integer(@settings.fetch("active_months"), exception: false)
-      return months if months&.positive?
-
-      raise ConfigError, "active_months must be a positive whole number of months"
+    # Whether a Shelterluv attribute is one the config says to leave out of
+    # Givebutter. Matching ignores case.
+    def ignored_attribute?(name)
+      Array(@settings.fetch("ignore_attributes")).any? { |ignored| ignored.to_s.strip.casecmp?(name.to_s.strip) }
     end
 
     # True when the config file exists and other users on this machine can

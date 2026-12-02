@@ -36,6 +36,7 @@ module Giveluv
         contact = export.contacts.first
 
         assert_equal ["Acme Pet Supply", ""], [contact.first_name, contact.last_name]
+        assert_predicate contact, :company?
         assert_equal ["hello@acme.example", "sam@acme.example", "sam.home@example.com"], contact.emails
         assert_equal ["donor"], contact.tags
       end

@@ -21,6 +21,50 @@ module Giveluv
                                                      zip: "96097")), person
       end
 
+      def test_attributes_are_read_when_the_report_has_them
+        table = Table.new([["Person ID", "Name", "Primary Email", "Date Created", "Attributes"],
+                           ["1", "Pat Adopter", "pat@example.com", "2026-03-01", "Foster; Volunteer"]])
+
+        assert_equal %w[Foster Volunteer], Export.new(table).people.first.attributes
+      end
+
+      def test_several_reports_are_read_in_turn_and_a_repeated_person_is_taken_from_the_first
+        first = Table.new([["Person ID", "Name", "Primary Email"], ["1", "Pat Adopter", "pat@example.com"],
+                           ["2", "Sam Adopter", "sam@example.com"]])
+        second = Table.new([["Person ID", "Name", "Primary Email"], ["2", "Sam Older", "old@example.com"],
+                            ["3", "Kim Adopter", "kim@example.com"]])
+
+        people = Export.new(first, second).people.to_a
+
+        assert_equal %w[1 2 3], people.map(&:id)
+        assert_equal "sam@example.com", people[1].email
+      end
+
+      def test_a_secondary_email_and_a_dangerous_flag_column_are_read
+        table = Table.new([["Person ID", "Name", "Primary Email", "Secondary Email", "Dangerous Flag"],
+                           ["1", "Pat Adopter", "pat@example.com", "pat@work.test", "Yes"]])
+
+        person = Export.new(table).people.first
+
+        assert_equal %w[pat@example.com pat@work.test], person.emails
+        assert_equal ["Dangerous"], person.attributes
+      end
+
+      def test_a_dangerous_column_becomes_the_attribute
+        table = Table.new([["Person ID", "Name", "Primary Email", "Dangerous"],
+                           ["1", "Pat Adopter", "pat@example.com", "Yes"],
+                           ["2", "Sam Adopter", "sam@example.com", "No"]])
+
+        assert_equal [["Dangerous"], []], Export.new(table).people.map(&:attributes)
+      end
+
+      def test_people_and_adopters_are_the_same_feed
+        export = export([[Time.utc(2026, 3, 1), "1", "Pat Adopter", nil, nil, nil, nil, nil, nil, nil]])
+
+        assert_equal export.adopters.to_a, export.people.to_a
+        assert_empty export.people(since: Time.utc(2026, 4, 1)).to_a
+      end
+
       def test_a_one_word_name_is_all_first_name
         export = export([[Time.utc(2026, 3, 1), "1", "Cher", nil, nil, nil, nil, nil, nil, nil]])
 
@@ -41,14 +85,20 @@ module Giveluv
       end
 
       def test_optional_columns_may_be_absent
-        table = Table.new([["Person ID", "Name", "Primary Email", "Date Created"],
-                           ["1", "Pat Adopter", "pat@example.com", "2026-03-01"]])
+        table = Table.new([["Person ID", "Name", "Primary Email"], ["1", "Pat Adopter", "pat@example.com"]])
 
         person = Export.new(table).adopters.first
 
         assert_nil person.address
         assert_nil person.phone
         assert_equal "pat@example.com", person.email
+        assert_equal 1, Export.new(table).people(since: Time.utc(2030, 1, 1)).count
+      end
+
+      def test_a_blank_date_created_is_allowed
+        table = Table.new([["Person ID", "Name", "Primary Email", "Date Created"], ["1", "A B", nil, ""]])
+
+        assert_equal 1, Export.new(table).people(since: Time.utc(2030, 1, 1)).count
       end
 
       def test_since_keeps_people_created_at_or_after_that_time
@@ -90,11 +140,11 @@ module Giveluv
 
         error = assert_raises(ExportError) { Export.new(table) }
 
-        assert_equal "report.xlsx has no Primary Email, Date Created columns", error.message
+        assert_equal "report.xlsx has no Primary Email column", error.message
       end
 
       def test_a_report_without_any_name_column_is_an_export_error
-        table = Table.new([["Person ID", "Primary Email", "Date Created", "First Name"]], path: "report.xlsx")
+        table = Table.new([["Person ID", "Primary Email", "First Name"]], path: "report.xlsx")
 
         error = assert_raises(ExportError) { Export.new(table) }
 

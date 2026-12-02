@@ -21,6 +21,21 @@ module Giveluv
         assert_equal ["contact1@example.com"], contacts.first.emails
       end
 
+      def test_reads_a_contacts_phones_and_addresses_as_the_api_sends_them
+        record = record(1).merge("type" => "individual", "primary_phone" => "+15305550199",
+                                 "phones" => [{ "type" => "home", "value" => "+15305550199" }],
+                                 "addresses" => [{ "address_1" => "19 Ordway Rd", "address_2" => nil, "city" => "Weed",
+                                                   "state" => "CA", "zipcode" => "96094", "country" => "USA",
+                                                   "type" => "home", "is_primary" => true }])
+        stub_page(1, [record], next_page: false)
+
+        contact = @client.contacts.first
+
+        assert_equal ["+15305550199"], contact.phones
+        assert_equal [build_givebutter_address(line1: "19 Ordway Rd", city: "Weed", zip: "96094")], contact.addresses
+        refute_predicate contact, :company?
+      end
+
       def test_follows_pages_until_there_is_no_next_link
         stub_page(1, [record(1), record(2)], next_page: true)
         stub_page(2, [record(3)], next_page: true)
@@ -48,27 +63,19 @@ module Giveluv
       def test_creates_a_subscribed_tagged_contact_from_name_and_email_only
         stub_request(:post, CONTACTS).to_return(json_response(record(77)))
 
-        contact = @client.create_contact(build_person(id: "1503822"), tags: ["giveluv"], subscribed: true)
+        contact = @client.create_contact(build_person(id: "1503822"), tags: %w[giveluv Foster])
 
         assert_equal "77", contact.id
         assert_requested :post, CONTACTS, headers: { "Authorization" => "Bearer gb-key" }, body: {
           first_name: "Pat", last_name: "Adopter", primary_email: "pat@example.com",
-          email_subscription: true, tags: ["giveluv"]
+          email_subscription: true, tags: %w[giveluv Foster]
         }
-      end
-
-      def test_creates_an_unsubscribed_contact
-        stub_request(:post, CONTACTS).to_return(json_response(record(78)))
-
-        @client.create_contact(build_person, tags: ["giveluv"], subscribed: false)
-
-        assert_requested :post, CONTACTS, body: hash_including("email_subscription" => false, "tags" => ["giveluv"])
       end
 
       def test_reads_a_created_contact_wrapped_in_a_data_envelope
         stub_request(:post, CONTACTS).to_return(json_response({ "data" => record(79) }))
 
-        contact = @client.create_contact(build_person, tags: [], subscribed: true)
+        contact = @client.create_contact(build_person, tags: [])
 
         assert_equal "79", contact.id
       end
@@ -76,16 +83,34 @@ module Giveluv
       def test_a_rejected_contact_raises_with_givebutters_message
         stub_request(:post, CONTACTS).to_return(json_response({ "message" => "The name is required." }, status: 422))
 
-        error = assert_raises(APIError) { @client.create_contact(build_person, tags: [], subscribed: true) }
+        error = assert_raises(APIError) { @client.create_contact(build_person, tags: []) }
 
         assert_equal 422, error.status
         assert_includes error.message, "The name is required."
       end
 
-      def test_sets_a_phone_number_with_texting_switched_off
+      def test_creates_a_contact_with_its_secondary_emails
+        stub_request(:post, CONTACTS).to_return(json_response(record(77)))
+
+        @client.create_contact(build_person, tags: ["giveluv"], emails: ["pat@work.test"])
+
+        assert_requested :post, CONTACTS, body: hash_including("primary_email" => "pat@example.com",
+                                                               "emails" => [{ "value" => "pat@work.test",
+                                                                              "type" => "personal" }])
+      end
+
+      def test_adds_tags_through_the_additive_endpoint
+        stub_request(:post, "#{CONTACTS}/42/tags/add").to_return(json_response(record(42)))
+
+        @client.add_tags(build_contact(id: "42"), %w[giveluv Foster])
+
+        assert_requested :post, "#{CONTACTS}/42/tags/add", body: { tags: %w[giveluv Foster] }
+      end
+
+      def test_sets_the_phone_number_as_primary_with_texting_switched_off
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
 
-        @client.add_phone(build_contact(id: "42"), build_person(first_name: "Sam", phone: "+15305550100"))
+        @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[Sam Adopter], texting_off: true)
 
         assert_requested :put, "#{CONTACTS}/42", body: {
           first_name: "Sam", last_name: "Adopter", sms_opt_in: false,
@@ -93,11 +118,19 @@ module Giveluv
         }
       end
 
-      def test_sets_an_address_without_mentioning_the_mail_subscription
+      def test_the_contacts_own_name_rides_along_not_the_persons
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
-        person = build_person(address: build_address(unit: "Apt 4"))
 
-        @client.add_address(build_contact(id: "42"), person, country: "US")
+        @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[Chris Donor])
+
+        assert_requested :put, "#{CONTACTS}/42", body: hash_including("first_name" => "Chris", "last_name" => "Donor")
+      end
+
+      def test_sets_the_address_as_primary_without_mentioning_the_mail_subscription
+        stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
+
+        @client.add_address(build_contact(id: "42"), build_address(unit: "Apt 4"), names: %w[Pat Adopter],
+                                                                                   country: "US")
 
         assert_requested :put, "#{CONTACTS}/42", body: {
           first_name: "Pat", last_name: "Adopter",
@@ -106,27 +139,43 @@ module Giveluv
         }
       end
 
-      def test_sets_an_address_and_turns_mail_off_for_a_new_unsubscribed_contact
+      def test_sets_a_phone_number_without_touching_texting_on_an_existing_contact
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
-        person = build_person(address: build_address)
 
-        @client.add_address(build_contact(id: "42"), person, country: "US", unsubscribe_mail: true)
+        @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[Pat Adopter])
+
+        assert_requested :put, "#{CONTACTS}/42", body: {
+          first_name: "Pat", last_name: "Adopter", phones: [{ value: "+15305550100", is_primary: true }]
+        }
+      end
+
+      def test_adds_a_partial_address_as_it_is
+        stub_request(:put, "#{CONTACTS}/42").to_return(json_response(record(42)))
+
+        @client.add_address(build_contact(id: "42"), build_address(state: nil, zip: nil), names: %w[Pat Adopter],
+                                                                                          country: "US")
 
         assert_requested(:put, "#{CONTACTS}/42") do |request|
-          body = JSON.parse(request.body)
-          body["address_subscription"] == false && body.dig("addresses", 0, "address_2").nil? &&
-            body.dig("addresses", 0, "zipcode") == "96097"
+          address = JSON.parse(request.body).dig("addresses", 0)
+          address.values_at("address_1", "city", "state", "zipcode") == ["12 Main St", "Yreka", nil, nil]
         end
       end
 
       def test_a_rejected_phone_number_raises
         stub_request(:put, "#{CONTACTS}/42").to_return(json_response({ "message" => "Invalid phone." }, status: 422))
 
-        error = assert_raises(APIError) do
-          @client.add_phone(build_contact(id: "42"), build_person(phone: "+15305550100"))
-        end
+        error = assert_raises(APIError) { @client.add_phone(build_contact(id: "42"), "+15305550100", names: %w[P A]) }
 
         assert_includes error.message, "Invalid phone."
+      end
+
+      def test_rejected_tags_raise
+        stub_request(:post, "#{CONTACTS}/42/tags/add")
+          .to_return(json_response({ "message" => "The tags field is required." }, status: 422))
+
+        error = assert_raises(APIError) { @client.add_tags(build_contact(id: "42"), ["giveluv"]) }
+
+        assert_includes error.message, "The tags field is required."
       end
 
       private

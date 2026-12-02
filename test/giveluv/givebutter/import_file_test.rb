@@ -19,35 +19,45 @@ module Giveluv
         assert_equal ImportFile::HEADERS, rows(import_file([])).first
       end
 
-      def test_a_recent_adopter_is_a_subscribed_tagged_contact_with_phone_and_address
+      def test_a_person_is_a_subscribed_tagged_contact_with_phone_and_address
         person = build_person(id: "SISK-P-7", email: "pat@example.com", phone: "+15305550100",
                               address: build_address(unit: "Apt 4"))
 
-        row = rows(import_file([entry(person, :created_active)])).last
+        changes = Changes.new(tags: ["Foster"], emails: [], phone: :add, address: :add)
+
+        row = rows(import_file([entry(person, :created, changes: changes)])).last
 
         assert_equal ["Pat", "Adopter", "pat@example.com", "yes", "+15305550100", "no",
-                      "12 Main St", "Apt 4", "yes", "Yreka", "CA", "96097", "US", "giveluv"], row
+                      "12 Main St", "Apt 4", "yes", "Yreka", "CA", "96097", "US", "Foster"], row
       end
 
-      def test_an_old_adopter_is_unsubscribed_from_email_and_mail_and_carries_the_same_tag
+      def test_the_configured_country_is_used_and_tags_are_blank_without_attributes
+        @config = Config.new({ "country" => "CA" })
         person = build_person(address: build_address)
 
-        row = rows(import_file([entry(person, :created_inactive)])).last
+        row = rows(import_file([entry(person, :created)])).last
 
-        assert_equal %w[no no giveluv], row.values_at(3, 8, 13)
+        assert_equal ["CA", ""], row.values_at(12, 13)
       end
 
-      def test_configured_tag_and_country_are_used
-        @config = Config.new({ "tag" => "Adopter", "country" => "CA" })
-        person = build_person(address: build_address)
+      def test_the_tags_the_sync_would_set_are_written_comma_separated
+        changes = Changes.new(tags: %w[Volunteer Foster], emails: [], phone: :none, address: :none)
 
-        row = rows(import_file([entry(person, :created_active)])).last
+        row = rows(import_file([entry(build_person, :created, changes: changes)])).last
 
-        assert_equal %w[CA Adopter], row.values_at(12, 13)
+        assert_equal "Volunteer, Foster", row.last
+      end
+
+      def test_a_partial_address_is_left_out_because_the_importer_drops_it
+        person = build_person(address: build_address(zip: nil))
+
+        row = rows(import_file([entry(person, :created)])).last
+
+        assert_equal Array.new(7), row[6, 7]
       end
 
       def test_without_a_phone_or_address_those_columns_are_blank
-        row = rows(import_file([entry(build_person, :created_active)])).last
+        row = rows(import_file([entry(build_person, :created)])).last
 
         assert_equal Array.new(9), row[4, 9]
       end
@@ -57,23 +67,24 @@ module Giveluv
 
         file = import_file(entries)
 
-        assert_equal 2, file.size
-        assert_equal(%w[yes no], rows(file).drop(1).map { |row| row[3] })
+        assert_equal 1, file.size
+        assert_equal(%w[yes], rows(file).drop(1).map { |row| row[3] })
       end
 
-      def test_emails_only_leaves_out_phone_and_address_columns_but_keeps_the_tag
+      def test_emails_only_leaves_out_phone_and_address_columns_but_keeps_the_tags
         person = build_person(id: "7", phone: "+15305550100", address: build_address)
+        changes = Changes.new(tags: ["Foster"], emails: [], phone: :add, address: :add)
 
-        file = ImportFile.new([entry(person, :created_active)], config: @config, details: false)
+        file = ImportFile.new([entry(person, :created, changes: changes)], config: @config, details: false)
 
         assert_equal ["First Name", "Last Name", "Primary Email", "Email Subscription Status", "Tags"], file.headers
-        assert_equal [["Pat", "Adopter", "pat@example.com", "yes", "giveluv"]], rows(file).drop(1)
+        assert_equal [["Pat", "Adopter", "pat@example.com", "yes", "Foster"]], rows(file).drop(1)
       end
 
       def test_typed_values_are_formula_proofed_but_the_phone_is_not
         person = build_person(first_name: "=cmd", phone: "+15305550100", address: build_address(street: "-1 Main St"))
 
-        row = rows(import_file([entry(person, :created_active)])).last
+        row = rows(import_file([entry(person, :created)])).last
 
         assert_equal ["'=cmd", "+15305550100", "'-1 Main St"], row.values_at(0, 4, 6)
       end
@@ -92,15 +103,15 @@ module Giveluv
       private
 
       def file
-        import_file([entry(build_person, :created_active)])
+        import_file([entry(build_person, :created)])
       end
 
       def import_file(entries)
         ImportFile.new(entries, config: @config)
       end
 
-      def entry(person, outcome)
-        Sync::Entry.new(person: person, outcome: outcome, contact: nil)
+      def entry(person, outcome, changes: nil)
+        Sync::Entry.new(person: person, outcome: outcome, contact: nil, changes: changes)
       end
 
       def rows(file)

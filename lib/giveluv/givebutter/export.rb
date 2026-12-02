@@ -8,7 +8,9 @@ module Giveluv
     #
     # Givebutter exports people and companies as separate files; pass both.
     # Every email on a row counts for matching, including a company's point
-    # of contact.
+    # of contact. The exports don't carry phone numbers and addresses in a
+    # form giveluv reads, so a report from them lists every Shelterluv phone
+    # and address as one to add.
     class Export
       REQUIRED = ["Givebutter Contact ID", "Primary Email", "Additional Emails", "Tags",
                   "Engage Email Subscribed"].freeze
@@ -36,7 +38,8 @@ module Giveluv
       def contact(row, company:)
         first_name, last_name = company ? [row[COMPANY_COLUMN], ""] : PERSON_COLUMNS.map { |column| row[column] }
         Contact.from_api(
-          "id" => row["Givebutter Contact ID"], "first_name" => first_name, "last_name" => last_name,
+          "id" => row["Givebutter Contact ID"], "type" => company ? "company" : "individual",
+          "first_name" => first_name, "last_name" => last_name,
           "primary_email" => row["Primary Email"], "emails" => additional_emails(row),
           "tags" => row["Tags"], "is_email_subscribed" => row["Engage Email Subscribed"].to_s.casecmp?("true")
         )

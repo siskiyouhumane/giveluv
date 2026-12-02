@@ -38,6 +38,18 @@ module Giveluv
         assert_same second, directory["second@example.com"]
       end
 
+      def test_match_finds_a_contact_under_the_persons_primary_email_before_the_secondary
+        primary = build_contact(id: "1", emails: ["pat@example.com"])
+        secondary = build_contact(id: "2", emails: ["pat@work.test"])
+        directory = Directory.new([primary, secondary])
+
+        assert_equal [primary, "pat@example.com"],
+                     directory.match(build_person(emails: %w[pat@example.com pat@work.test]))
+        assert_equal [secondary, "pat@work.test"],
+                     directory.match(build_person(emails: %w[new@example.com pat@work.test]))
+        assert_nil directory.match(build_person(emails: ["new@example.com"]))
+      end
+
       def test_size_counts_contacts_not_addresses
         directory = Directory.new([build_contact(id: "1", emails: ["a@example.com", "b@example.com"]),
                                    build_contact(id: "2", emails: [])])

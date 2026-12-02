@@ -4,49 +4,61 @@ require "date"
 
 module Giveluv
   module Shelterluv
-    # Adopters read from a Shelterluv custom report instead of the API. It
-    # answers the same `adopters(since:)` as Client, so a dry run or report
-    # works without an API key.
+    # People read from Shelterluv custom reports instead of the API. It
+    # answers the same `people(since:)` and `adopters(since:)` as Client, so
+    # a sync can run from files when the API isn't available.
     #
-    # The report needs Person ID, Primary Email and Date Created columns, and
-    # either a Name column or First Name and Last Name. Street Address 1,
-    # Street Address 2, City, State, Zip and Primary Phone are used when
-    # present. Shelterluv doesn't export an adoption date, so Date Created,
-    # when the person was added, stands in for it.
+    # Each report needs Person ID and Primary Email columns, and either a
+    # Name column or First Name and Last Name. Street Address 1, Street
+    # Address 2, City, State, Zip, Primary Phone, Secondary Email,
+    # Attributes, Dangerous Flag and Date Created are used when present.
+    # Several reports are read in turn, and a person in more than one is
+    # taken from the first. A report can't say who adopted, so everyone in it
+    # counts as an adopter, and Date Created, when the person was added,
+    # stands in for the adoption date.
     class Export
-      REQUIRED = ["Person ID", "Primary Email", "Date Created"].freeze
+      REQUIRED = ["Person ID", "Primary Email"].freeze
       NAME_COLUMNS = ["First Name", "Last Name"].freeze
 
       # Month, day and year, as US spreadsheets write dates.
       US_DATE = %r{\A(\d{1,2})/(\d{1,2})/(\d{4})}
 
-      def self.load(path) = new(Table.load(path))
+      def self.load(*paths) = new(*paths.map { |path| Table.load(path) })
 
-      def initialize(table)
-        table.require(*REQUIRED)
-        table.require("Name") unless NAME_COLUMNS.all? { |column| table.column?(column) }
-        @source = table.path
-        @adoptions = table.map { |row| [created_at(row), person(row)] }
+      def initialize(*tables)
+        @rows = tables.flat_map { |table| rows_in(table) }.uniq { |_, person| person.id }
       end
 
-      # Everyone in the report, in the report's order; with `since`, only
-      # those created at or after that time.
-      def adopters(since: nil)
-        return to_enum(:adopters, since: since) unless block_given?
+      # Everyone in the reports, in their order; with `since`, only those
+      # created at or after that time, or with no Date Created.
+      def people(since: nil)
+        return to_enum(:people, since: since) unless block_given?
 
-        @adoptions.each { |created_at, person| yield person if since.nil? || created_at >= since }
+        @rows.each { |created_at, person| yield person if since.nil? || created_at.nil? || created_at >= since }
       end
+      alias adopters people
 
       private
+
+      def rows_in(table)
+        table.require(*REQUIRED)
+        table.require("Name") unless NAME_COLUMNS.all? { |column| table.column?(column) }
+        table.map { |row| [created_at(row, table.path), person(row)] }
+      end
 
       def person(row)
         first_name, last_name = name(row)
         Person.from_api(
           "ID" => text(row["Person ID"]), "Firstname" => first_name, "Lastname" => last_name,
-          "Email" => text(row["Primary Email"]), "Phone" => text(row["Primary Phone"]),
-          "Street" => text(row["Street Address 1"]), "Apartment" => text(row["Street Address 2"]),
-          "City" => text(row["City"]), "State" => text(row["State"]), "Zip" => zip(row["Zip"])
+          "Email" => text(row["Primary Email"]), "Secondary Email" => text(row["Secondary Email"]),
+          "Phone" => text(row["Primary Phone"]), "Attributes" => text(row["Attributes"]),
+          "Dangerous" => text(row["Dangerous Flag"] || row["Dangerous"]), **address(row)
         )
+      end
+
+      def address(row)
+        { "Street" => text(row["Street Address 1"]), "Apartment" => text(row["Street Address 2"]),
+          "City" => text(row["City"]), "State" => text(row["State"]), "Zip" => zip(row["Zip"]) }
       end
 
       # A single Name column is split on its last word: "Mary Ann Smith" is
@@ -65,16 +77,15 @@ module Giveluv
         code.match?(/\A\d{3,4}\z/) ? code.rjust(5, "0") : code
       end
 
-      def created_at(row)
+      def created_at(row, source)
         value = row["Date Created"]
         return value.getutc if value.is_a?(Time)
+        return nil if text(value).empty?
 
-        parse_date(text(value)) || raise(ExportError, "#{@source}: unreadable Date Created #{value.inspect}")
+        parse_date(text(value)) || raise(ExportError, "#{source}: unreadable Date Created #{value.inspect}")
       end
 
       def parse_date(text)
-        return nil if text.empty?
-
         date = text.match(US_DATE)
         return Time.utc(date[3].to_i, date[1].to_i, date[2].to_i) if date
 

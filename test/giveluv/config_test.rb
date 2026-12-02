@@ -55,36 +55,26 @@ module Giveluv
     def test_defaults
       config = Config.new
 
-      assert_equal 24, config.active_months
-      assert_equal "giveluv", config.tag
       assert_equal "US", config.country
       assert_equal "https://new.shelterluv.com/api/v1/", config.shelterluv_url
       assert_equal "https://api.givebutter.com/v1/", config.givebutter_url
     end
 
     def test_the_file_overrides_defaults
-      write_config("active_months: 36\ntag: Adopter\ncountry: CA\n")
+      write_config("country: CA\nignore_attributes: [Do Not Adopt]\n")
       config = Config.load(@path, env: {})
 
       assert_equal "CA", config.country
-      assert_equal 36, config.active_months
-      assert_equal "Adopter", config.tag
+      assert config.ignored_attribute?("do not adopt")
+      refute config.ignored_attribute?("Foster")
     end
 
     def test_settings_left_blank_in_the_file_keep_their_defaults
-      write_config("active_months:\ntag:\n")
+      write_config("ignore_attributes:\ncountry:\n")
       config = Config.load(@path, env: {})
 
-      assert_equal 24, config.active_months
-      assert_equal "giveluv", config.tag
-    end
-
-    def test_active_months_must_be_a_positive_whole_number
-      [0, -3, "soon"].each do |value|
-        assert_raises(ConfigError, "expected #{value.inspect} to be rejected") do
-          Config.new({ "active_months" => value }).active_months
-        end
-      end
+      refute config.ignored_attribute?("Foster")
+      assert_equal "US", config.country
     end
 
     def test_invalid_yaml_is_a_config_error
@@ -104,14 +94,12 @@ module Giveluv
       write_config(Config::TEMPLATE)
       config = Config.load(@path, env: {})
 
-      assert_equal 24, config.active_months
-      assert_equal "giveluv", config.tag
       assert_equal "US", config.country
       assert_raises(ConfigError) { config.givebutter_api_key }
     end
 
     def test_world_readable_reflects_the_file_mode
-      write_config("active_months: 24\n")
+      write_config("country: US\n")
 
       File.chmod(0o644, @path)
 

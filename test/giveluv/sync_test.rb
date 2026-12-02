@@ -23,84 +23,126 @@ module Giveluv
 
     # -- creating contacts -------------------------------------------------
 
-    def test_a_recent_adopter_is_created_subscribed_and_tagged
-      pat = adopter("pat@example.com", adopted_at: LAST_MONTH)
-
-      result = sync
-
-      assert_equal 1, result.counts[:created_active]
-      assert_equal [FakeGivebutter::Creation.new(person: pat, tags: ["giveluv"], subscribed: true)],
-                   givebutter.creations
-    end
-
-    def test_an_old_adopter_is_created_unsubscribed_with_the_same_tag
+    def test_a_new_person_is_created_whether_or_not_they_adopted
       pat = adopter("pat@example.com", adopted_at: THREE_YEARS_AGO)
+      sam = person("sam@example.com", added_at: LAST_MONTH)
 
       result = sync
 
-      assert_equal 1, result.counts[:created_inactive]
-      assert_equal [FakeGivebutter::Creation.new(person: pat, tags: ["giveluv"], subscribed: false)],
-                   givebutter.creations
+      assert_equal 2, result.counts[:created]
+      assert_equal [FakeGivebutter::Creation.new(person: pat, tags: [], emails: []),
+                    FakeGivebutter::Creation.new(person: sam, tags: [], emails: [])], givebutter.creations
     end
 
-    def test_the_cutoff_is_exactly_the_given_number_of_months_back
-      adopter("inside@example.com", adopted_at: Time.utc(2024, 11, 12, 12, 0, 0))
-      adopter("outside@example.com", adopted_at: Time.utc(2024, 11, 12, 11, 59, 59))
+    # -- attributes become tags --------------------------------------------
 
-      result = sync
-
-      assert_equal Time.utc(2024, 11, 12, 12, 0, 0), result.cutoff
-      assert_equal({ "inside@example.com" => true, "outside@example.com" => false }, subscriptions)
-    end
-
-    def test_months_widens_the_window
-      adopter("pat@example.com", adopted_at: THREE_YEARS_AGO)
-
-      result = sync(months: 48)
-
-      assert_equal 1, result.counts[:created_active]
-      assert_equal 48, result.months
-    end
-
-    def test_months_defaults_to_the_configured_value
-      @config = Config.new({ "active_months" => 48 })
-      adopter("pat@example.com", adopted_at: THREE_YEARS_AGO)
-
-      assert_equal 1, sync.counts[:created_active]
-    end
-
-    def test_the_configured_tag_is_applied
-      @config = Config.new({ "tag" => "Adopter" })
-      adopter("new@example.com", adopted_at: LAST_MONTH)
-      adopter("old@example.com", adopted_at: THREE_YEARS_AGO)
+    def test_attributes_are_the_tags_on_a_new_contact
+      adopter("pat@example.com", adopted_at: LAST_MONTH, attributes: %w[Foster Volunteer])
 
       sync
 
-      assert_equal [["Adopter"], ["Adopter"]], givebutter.creations.map(&:tags)
+      assert_equal [%w[Foster Volunteer]], givebutter.creations.map(&:tags)
+    end
+
+    def test_attributes_are_trimmed_to_givebutters_limit_and_not_repeated
+      adopter("pat@example.com", adopted_at: LAST_MONTH, attributes: ["foster", "Foster", "x" * 70])
+
+      sync
+
+      assert_equal [["foster", "x" * 64]], givebutter.creations.map(&:tags)
+    end
+
+    def test_ignored_attributes_are_left_out
+      @config = Config.new({ "ignore_attributes" => ["do not adopt"] })
+      adopter("pat@example.com", adopted_at: LAST_MONTH, attributes: ["Do Not Adopt", "Foster"])
+
+      sync
+
+      assert_equal [["Foster"]], givebutter.creations.map(&:tags)
+    end
+
+    # -- secondary emails --------------------------------------------------
+
+    def test_a_secondary_email_goes_on_the_new_contact
+      adopter("pat@example.com", adopted_at: LAST_MONTH, emails: %w[pat@example.com pat@work.test])
+
+      sync
+
+      assert_equal [%w[pat@work.test]], givebutter.creations.map(&:emails)
+    end
+
+    def test_a_secondary_email_counts_in_the_tally
+      adopter("pat@example.com", adopted_at: LAST_MONTH, emails: %w[pat@example.com pat@work.test])
+
+      assert_equal details(emails_added: 1), sync.details
+    end
+
+    def test_a_secondary_email_another_contact_has_matches_that_contact_instead_of_creating
+      givebutter([build_contact(id: "501", emails: ["shared@example.com"])])
+      adopter("pat@example.com", adopted_at: LAST_MONTH, emails: %w[pat@example.com shared@example.com])
+
+      result = sync
+
+      assert_equal 1, result.counts[:existing]
+      assert_empty givebutter.creations
+    end
+
+    def test_a_person_matched_on_their_secondary_email_leaves_the_contacts_emails_alone
+      contact = build_contact(id: "501", emails: ["pat@work.test"])
+      givebutter([contact])
+      pat = adopter("pat@example.com", adopted_at: LAST_MONTH, emails: %w[pat@example.com pat@work.test])
+      entries = []
+
+      result = sync(report: entries)
+
+      assert_equal 1, result.counts[:existing]
+      assert_empty givebutter.calls
+      assert_equal Sync::Entry.new(person: pat, outcome: :existing, contact: contact, matched_on: "pat@work.test",
+                                   changes: Changes.new(tags: [], emails: [], phone: :none,
+                                                        address: :none)), entries.first
+    end
+
+    def test_a_secondary_email_an_earlier_person_used_is_not_added
+      adopter("pat@example.com", adopted_at: LAST_MONTH)
+      adopter("sam@example.com", adopted_at: LAST_MONTH, emails: %w[sam@example.com pat@example.com])
+
+      result = sync
+
+      assert_equal 2, result.counts[:created]
+      assert_equal [[], []], givebutter.creations.map(&:emails)
+    end
+
+    def test_a_person_whose_primary_was_an_earlier_persons_secondary_is_a_duplicate
+      adopter("pat@example.com", adopted_at: LAST_MONTH, emails: %w[pat@example.com sam@example.com])
+      adopter("sam@example.com", adopted_at: LAST_MONTH)
+
+      result = sync
+
+      assert_equal({ created: 1, duplicate: 1 }, result.counts.slice(:created, :duplicate))
+    end
+
+    def test_an_excluded_secondary_email_excludes_the_person
+      adopter("pat@example.com", adopted_at: LAST_MONTH, emails: %w[pat@example.com nope@example.com])
+
+      result = sync(exclusions: Exclusions.new(["nope@example.com"]))
+
+      assert_equal 1, result.counts[:excluded]
     end
 
     # -- phone numbers and addresses ---------------------------------------
 
-    def test_phone_and_address_are_set_on_the_new_contact_after_it_is_created
-      pat = adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
+    def test_phone_and_address_are_added_to_the_new_contact_after_it_is_created
+      adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
 
       result = sync
 
       assert_equal [[:create, "pat@example.com"], [:phone, "pat@example.com"], [:address, "pat@example.com"]],
                    givebutter.calls
-      assert_equal [FakeGivebutter::Phone.new(contact_id: "9001", person: pat)], givebutter.phones
-      assert_equal [FakeGivebutter::Address.new(contact_id: "9001", person: pat, country: "US",
-                                                unsubscribe_mail: false)],
-                   givebutter.addresses
+      assert_equal [FakeGivebutter::Phone.new(contact_id: "9001", number: "+15305550100", names: %w[Pat Adopter],
+                                              texting_off: true)], givebutter.phones
+      assert_equal [FakeGivebutter::Address.new(contact_id: "9001", address: build_address, names: %w[Pat Adopter],
+                                                country: "US")], givebutter.addresses
       assert_equal details(phone_added: 1, address_added: 1), result.details
-    end
-
-    def test_a_new_unsubscribed_contacts_address_also_turns_mail_off
-      adopter("pat@example.com", adopted_at: THREE_YEARS_AGO, address: build_address)
-
-      sync
-
-      assert_equal [true], givebutter.addresses.map(&:unsubscribe_mail)
     end
 
     def test_the_configured_country_is_sent_with_the_address
@@ -112,7 +154,7 @@ module Giveluv
       assert_equal ["CA"], givebutter.addresses.map(&:country)
     end
 
-    def test_an_adopter_with_neither_gets_no_follow_up_requests
+    def test_a_person_with_neither_gets_no_follow_up_requests
       adopter("pat@example.com", adopted_at: LAST_MONTH)
 
       result = sync
@@ -128,7 +170,7 @@ module Giveluv
 
       result = sync(logger: Logger.new(log))
 
-      assert_equal 1, result.counts[:created_active]
+      assert_equal 1, result.counts[:created]
       assert_equal 0, result.counts[:failed]
       assert_equal details(phone_rejected: 1, address_added: 1), result.details
       assert_predicate result, :success?
@@ -159,12 +201,12 @@ module Giveluv
 
       result = sync
 
-      assert_equal 1, result.counts[:created_active]
+      assert_equal 1, result.counts[:created]
       assert_equal details(phone_unusable: 1), result.details
       assert_empty givebutter.phones
     end
 
-    def test_a_dry_run_counts_the_phones_and_addresses_it_would_set
+    def test_a_dry_run_counts_the_phones_and_addresses_it_would_add
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
       adopter("sam@example.com", adopted_at: LAST_MONTH, phone: "+15305550101")
 
@@ -176,65 +218,108 @@ module Giveluv
 
     # -- contacts already in Givebutter ------------------------------------
 
-    def test_an_untagged_contact_is_left_alone_entirely
-      givebutter([build_contact(emails: ["pat@example.com"], tags: ["Donor"])])
+    def test_an_existing_contact_gets_the_tags_phone_and_address_it_lacks
+      contact = build_contact(id: "501", emails: ["pat@example.com"], tags: ["Donor"])
+      givebutter([contact])
+      adopter("pat@example.com", adopted_at: THREE_YEARS_AGO, phone: "+15305550100", address: build_address,
+                                 attributes: ["Foster"])
+
+      result = sync
+
+      assert_equal 1, result.counts[:updated]
+      assert_equal [[:tags, "pat@example.com"], [:phone, "pat@example.com"], [:address, "pat@example.com"]],
+                   givebutter.calls
+      assert_equal [FakeGivebutter::Tagging.new(contact_id: "501", tags: ["Foster"])], givebutter.taggings
+      assert_equal [FakeGivebutter::Phone.new(contact_id: "501", number: "+15305550100", names: %w[Pat Adopter],
+                                              texting_off: false)], givebutter.phones
+      assert_equal details(tags_added: 1, phone_added: 1, address_added: 1), result.details
+    end
+
+    def test_updating_an_existing_contact_only_adds_details
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"], subscribed: false)])
+      adopter("pat@example.com", adopted_at: THREE_YEARS_AGO, address: build_address)
+
+      sync
+
+      assert_empty givebutter.creations
+      assert_equal ["501"], givebutter.addresses.map(&:contact_id)
+      assert_empty givebutter.phones
+    end
+
+    def test_only_the_tags_the_contact_lacks_are_added_ignoring_case
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"], tags: %w[foster])])
+      adopter("pat@example.com", adopted_at: LAST_MONTH, attributes: %w[Foster Volunteer])
+
+      sync
+
+      assert_equal [FakeGivebutter::Tagging.new(contact_id: "501", tags: ["Volunteer"])], givebutter.taggings
+    end
+
+    def test_a_contact_that_has_a_phone_number_and_an_address_keeps_them_whatever_shelterluv_says
+      contact = build_contact(id: "501", emails: ["pat@example.com"], phones: ["+15305550199"],
+                              addresses: [build_givebutter_address(line1: "1 Elm St")])
+      givebutter([contact])
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
 
       result = sync
 
       assert_equal 1, result.counts[:existing]
       assert_empty givebutter.calls
-      assert_equal details, result.details
+      assert_equal details(phone_present: 1, address_present: 1), result.details
     end
 
-    def test_a_tagged_contact_has_its_phone_and_address_refreshed
-      contact = build_contact(id: "501", emails: ["pat@example.com"], tags: %w[Donor giveluv])
-      givebutter([contact])
-      pat = adopter("pat@example.com", adopted_at: THREE_YEARS_AGO, phone: "+15305550100", address: build_address)
+    def test_a_contact_with_only_a_phone_number_gets_just_the_address
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"], phones: ["+15305550199"])])
+      adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
 
       result = sync
 
       assert_equal 1, result.counts[:updated]
-      assert_equal [[:phone, "pat@example.com"], [:address, "pat@example.com"]], givebutter.calls
-      assert_equal [FakeGivebutter::Phone.new(contact_id: "501", person: pat)], givebutter.phones
-      assert_equal details(phone_added: 1, address_added: 1), result.details
+      assert_equal [[:address, "pat@example.com"]], givebutter.calls
+      assert_equal details(phone_present: 1, address_added: 1), result.details
     end
 
-    def test_refreshing_a_tagged_contact_never_mentions_its_subscriptions
-      givebutter([build_contact(id: "501", emails: ["pat@example.com"], tags: ["giveluv"], subscribed: false)])
-      adopter("pat@example.com", adopted_at: THREE_YEARS_AGO, address: build_address)
-
-      sync
-
-      assert_empty givebutter.creations
-      assert_equal [false], givebutter.addresses.map(&:unsubscribe_mail)
-    end
-
-    def test_a_tagged_contact_whose_adopter_has_no_details_is_still_counted_as_updated
-      givebutter([build_contact(id: "501", emails: ["pat@example.com"], tags: ["giveluv"])])
+    def test_a_contact_with_everything_already_is_left_alone
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
       adopter("pat@example.com", adopted_at: LAST_MONTH)
 
       result = sync
 
-      assert_equal 1, result.counts[:updated]
+      assert_equal 1, result.counts[:existing]
       assert_empty givebutter.calls
     end
 
-    def test_the_configured_tag_decides_which_contacts_are_refreshed
-      @config = Config.new({ "tag" => "Adopter" })
-      givebutter([build_contact(id: "501", emails: ["pat@example.com"], tags: ["giveluv"]),
-                  build_contact(id: "502", emails: ["sam@example.com"], tags: ["Adopter"])])
-      adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
-      adopter("sam@example.com", adopted_at: LAST_MONTH, phone: "+15305550101")
+    def test_a_company_matched_through_its_contact_gets_tags_but_no_emails_phone_or_address
+      company = build_contact(id: "501", type: "company", first_name: "Acme Pet Supply", last_name: "",
+                              emails: ["pat@acme.example"])
+      givebutter([company])
+      adopter("pat@acme.example", adopted_at: LAST_MONTH, emails: %w[pat@acme.example pat@home.test],
+                                  phone: "+15305550100", address: build_address, attributes: ["Volunteer"])
+      entries = []
+
+      result = sync(report: entries)
+
+      assert_equal 1, result.counts[:updated]
+      assert_equal [[:tags, "pat@acme.example"]], givebutter.calls
+      assert_equal Changes.new(tags: ["Volunteer"], emails: [], phone: :skipped, address: :skipped),
+                   entries.first.changes
+      assert_equal details(tags_added: 1), result.details
+    end
+
+    def test_rejected_tags_on_an_existing_contact_are_a_warning_not_a_failure
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
+      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422), step: :tags)
+      adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", attributes: ["Foster"])
 
       result = sync
 
-      assert_equal({ existing: 1, updated: 1 }, result.counts.slice(:existing, :updated))
-      assert_equal ["502"], givebutter.phones.map(&:contact_id)
+      assert_equal 1, result.counts[:updated]
+      assert_equal details(tags_rejected: 1, phone_added: 1), result.details
+      assert_predicate result, :success?
     end
 
-    def test_a_rejected_detail_on_a_tagged_contact_is_a_warning_not_a_failure
-      givebutter([build_contact(id: "501", emails: ["pat@example.com"], tags: ["giveluv"])])
+    def test_a_rejected_detail_on_an_existing_contact_is_a_warning_not_a_failure
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
       givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422), step: :phone)
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
 
@@ -243,6 +328,30 @@ module Giveluv
       assert_equal 1, result.counts[:updated]
       assert_equal details(phone_rejected: 1), result.details
       assert_predicate result, :success?
+    end
+
+    def test_a_contact_without_a_last_name_is_updated_under_a_name_split_from_its_first
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"], first_name: "Jack & Patricia Graham",
+                                last_name: "")])
+      adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
+
+      sync
+
+      assert_equal [["Jack & Patricia", "Graham"]], givebutter.phones.map(&:names)
+    end
+
+    def test_a_contact_with_no_last_name_anywhere_gets_no_phone_or_address_and_a_warning
+      log = StringIO.new
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"], first_name: "Cher", last_name: "")])
+      adopter("pat@example.com", adopted_at: LAST_MONTH, last_name: "", phone: "+15305550100",
+                                 address: build_address, attributes: ["Foster"])
+
+      result = sync(logger: Logger.new(log))
+
+      assert_equal 1, result.counts[:updated]
+      assert_equal [[:tags, "pat@example.com"]], givebutter.calls
+      assert_equal details(tags_added: 1, phone_rejected: 1, address_rejected: 1), result.details
+      assert_includes log.string, "address rejected: pat@example.com [Shelterluv 1]: the contact has no last name"
     end
 
     def test_matching_uses_any_address_on_the_contact
@@ -254,27 +363,30 @@ module Giveluv
 
     # -- the report --------------------------------------------------------
 
-    def test_every_adopter_is_handed_to_the_report_with_its_outcome
+    def test_every_person_is_handed_to_the_report_with_its_outcome_and_changes
       existing = build_contact(id: "77", emails: ["existing@example.com"])
       givebutter([existing])
       known = adopter("existing@example.com", adopted_at: LAST_MONTH)
-      fresh = adopter("new@example.com", adopted_at: LAST_MONTH)
+      fresh = adopter("new@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", attributes: ["Foster"])
       nameless = adopter(nil, adopted_at: LAST_MONTH)
       entries = []
 
       sync(dry_run: true, report: entries)
 
       assert_equal [
-        Sync::Entry.new(person: known, outcome: :existing, contact: existing),
-        Sync::Entry.new(person: fresh, outcome: :created_active, contact: nil),
-        Sync::Entry.new(person: nameless, outcome: :invalid_email, contact: nil)
+        Sync::Entry.new(person: known, outcome: :existing, contact: existing, matched_on: "existing@example.com",
+                        changes: Changes.new(tags: [], emails: [], phone: :none, address: :none)),
+        Sync::Entry.new(person: fresh, outcome: :created, contact: nil,
+                        changes: Changes.new(tags: ["Foster"], emails: [], phone: :add,
+                                             address: :none)),
+        Sync::Entry.new(person: nameless, outcome: :invalid_email, contact: nil, changes: nil)
       ], entries
     end
 
     def test_without_a_report_nothing_is_collected
       adopter("pat@example.com", adopted_at: LAST_MONTH)
 
-      assert_equal 1, sync.adopters
+      assert_equal 1, sync.people
     end
 
     # -- deduping within Shelterluv ----------------------------------------
@@ -285,18 +397,28 @@ module Giveluv
 
       result = sync
 
-      assert_equal 1, result.counts[:created_active]
+      assert_equal 1, result.counts[:created]
       assert_equal 1, result.counts[:duplicate]
       assert_equal [first], givebutter.creations.map(&:person)
     end
 
-    def test_an_adopter_without_a_usable_email_is_skipped
+    def test_a_person_without_a_usable_email_is_skipped
       adopter(nil, adopted_at: LAST_MONTH)
 
       result = sync
 
       assert_equal 1, result.counts[:invalid_email]
       assert_empty givebutter.creations
+    end
+
+    def test_a_person_without_a_name_is_skipped_and_does_not_claim_the_email
+      adopter("pat@example.com", adopted_at: LAST_MONTH, first_name: "", last_name: "")
+      named = adopter("pat@example.com", adopted_at: LAST_MONTH)
+
+      result = sync
+
+      assert_equal 1, result.counts[:no_name]
+      assert_equal [named], givebutter.creations.map(&:person)
     end
 
     # -- the exclusion list ------------------------------------------------
@@ -310,8 +432,8 @@ module Giveluv
       assert_empty givebutter.creations
     end
 
-    def test_an_excluded_address_is_not_refreshed_even_when_tagged
-      givebutter([build_contact(id: "501", emails: ["pat@example.com"], tags: ["giveluv"])])
+    def test_an_excluded_address_is_not_updated_even_when_it_matches
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
 
       result = sync(exclusions: Exclusions.new(["pat@example.com"]))
@@ -323,39 +445,37 @@ module Giveluv
     # -- dry runs ----------------------------------------------------------
 
     def test_a_dry_run_reports_what_would_happen_and_changes_nothing
-      givebutter([build_contact(id: "501", emails: ["tagged@example.com"], tags: ["giveluv"])])
-      adopter("tagged@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
+      givebutter([build_contact(id: "501", emails: ["known@example.com"])])
+      adopter("known@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
       adopter("new@example.com", adopted_at: LAST_MONTH)
       adopter("old@example.com", adopted_at: THREE_YEARS_AGO)
 
       result = sync(dry_run: true)
 
       assert result.dry_run
-      assert_equal({ updated: 1, created_active: 1, created_inactive: 1 },
-                   result.counts.slice(:updated, :created_active, :created_inactive))
+      assert_equal({ updated: 1, created: 2 }, result.counts.slice(:updated, :created))
       assert_empty givebutter.calls
       assert_nil @store.last_run
     end
 
     # -- full versus incremental -------------------------------------------
 
-    def test_a_full_sync_asks_shelterluv_for_recent_adopters_and_for_everyone
+    def test_a_full_sync_asks_shelterluv_for_everyone_once
       result = sync
 
       assert_nil result.since
-      assert_equal [Time.utc(2024, 11, 12, 12, 0, 0), nil], @shelterluv.queries
+      assert_equal [[:people, nil]], @shelterluv.queries
     end
 
     def test_a_sync_records_its_run
       adopter("pat@example.com", adopted_at: LAST_MONTH)
 
-      sync(months: 36)
+      sync
       run = @store.last_run
 
       assert_equal :full, run.mode
       assert_equal NOW, run.started_at
-      assert_equal 36, run.months
-      assert_equal 1, run.counts["created_active"]
+      assert_equal 1, run.counts["created"]
     end
 
     def test_an_incremental_sync_needs_a_previous_sync
@@ -365,18 +485,29 @@ module Giveluv
       assert_empty givebutter.creations
     end
 
-    def test_an_incremental_sync_reads_adopters_since_the_last_run_less_a_day
+    def test_an_incremental_sync_reads_people_added_or_adopting_since_the_last_run_less_a_day
       last_run_at(NOW - (7 * 86_400))
       adopter("before@example.com", adopted_at: NOW - (30 * 86_400))
       adopter("during-overlap@example.com", adopted_at: NOW - (7 * 86_400) - 3600)
-      adopter("after@example.com", adopted_at: NOW - 86_400)
+      person("added@example.com", added_at: NOW - 86_400)
+      adopter("adopted@example.com", adopted_at: NOW - 86_400, added_at: NOW - (90 * 86_400))
 
       result = sync(mode: :incremental)
 
       assert_equal NOW - (8 * 86_400), result.since
-      assert_equal [NOW - (8 * 86_400)], @shelterluv.queries
-      assert_equal(%w[during-overlap@example.com after@example.com], givebutter.creations.map { |c| c.person.email })
-      assert_equal [true, true], givebutter.creations.map(&:subscribed)
+      assert_equal [[:people, NOW - (8 * 86_400)], [:adopters, NOW - (8 * 86_400)]], @shelterluv.queries
+      assert_equal(%w[during-overlap@example.com added@example.com adopted@example.com],
+                   givebutter.creations.map { |c| c.person.email })
+    end
+
+    def test_an_incremental_sync_counts_a_person_on_both_feeds_once
+      last_run_at(NOW - (7 * 86_400))
+      adopter("pat@example.com", adopted_at: NOW - 86_400, added_at: NOW - 86_400)
+
+      result = sync(mode: :incremental)
+
+      assert_equal 1, result.people
+      assert_equal 1, result.counts[:created]
     end
 
     def test_an_incremental_sync_moves_the_watermark_forward
@@ -386,18 +517,6 @@ module Giveluv
 
       assert_equal NOW, @store.last_sync_started_at
       assert_equal :incremental, @store.last_run.mode
-    end
-
-    def test_an_incremental_sync_after_a_long_gap_still_applies_the_cutoff
-      last_run_at(Time.utc(2023, 6, 1))
-      adopter("old@example.com", adopted_at: THREE_YEARS_AGO)
-      adopter("new@example.com", adopted_at: LAST_MONTH)
-
-      result = sync(mode: :incremental)
-
-      assert_equal 1, result.counts[:created_inactive]
-      assert_equal 1, result.counts[:created_active]
-      assert_equal({ "old@example.com" => false, "new@example.com" => true }, subscriptions)
     end
 
     def test_an_unknown_mode_is_rejected
@@ -416,7 +535,7 @@ module Giveluv
 
       refute_predicate result, :success?
       assert_equal 1, result.counts[:failed]
-      assert_equal 1, result.counts[:created_active]
+      assert_equal 1, result.counts[:created]
       assert_equal [Sync::Failure.new(person: bad, error: rejection)], result.failures
     end
 
@@ -429,7 +548,7 @@ module Giveluv
       assert_equal 1, @store.last_run.counts["failed"]
     end
 
-    def test_a_failure_is_logged_with_the_adopter_and_the_reason
+    def test_a_failure_is_logged_with_the_person_and_the_reason
       log = StringIO.new
       rejection = APIError.new(service: "Givebutter", status: 422, body: { "message" => "The name is required." })
       givebutter.fail_for("bad@example.com", rejection)
@@ -464,23 +583,24 @@ module Giveluv
 
     # -- the result --------------------------------------------------------
 
-    def test_the_result_accounts_for_every_adopter_exactly_once
+    def test_the_result_accounts_for_every_person_exactly_once
       givebutter([build_contact(id: "1", emails: ["existing@example.com"]),
-                  build_contact(id: "2", emails: ["tagged@example.com"], tags: ["giveluv"])])
+                  build_contact(id: "2", emails: ["tagged@example.com"])])
       adopter("existing@example.com", adopted_at: LAST_MONTH)
-      adopter("tagged@example.com", adopted_at: LAST_MONTH)
+      adopter("tagged@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
       adopter("new@example.com", adopted_at: LAST_MONTH)
       adopter("new@example.com", adopted_at: LAST_MONTH)
       adopter("old@example.com", adopted_at: THREE_YEARS_AGO)
       adopter("skip@example.com", adopted_at: LAST_MONTH)
+      adopter("nameless@example.com", adopted_at: LAST_MONTH, first_name: "", last_name: "")
       adopter(nil, adopted_at: LAST_MONTH)
 
       result = sync(exclusions: Exclusions.new(["skip@example.com"]))
 
-      assert_equal 7, result.adopters
+      assert_equal 8, result.people
       assert_equal Sync::OUTCOMES, result.counts.keys
-      assert_equal({ created_active: 1, created_inactive: 1, updated: 1, existing: 1,
-                     excluded: 1, invalid_email: 1, duplicate: 1, failed: 0 }, result.counts)
+      assert_equal({ created: 2, updated: 1, existing: 1, excluded: 1, invalid_email: 1, duplicate: 1, no_name: 1,
+                     failed: 0 }, result.counts)
       assert_equal 2, result.givebutter_contacts
       assert_predicate result, :success?
     end
@@ -495,24 +615,29 @@ module Giveluv
       @givebutter ||= FakeGivebutter.new(contacts || [])
     end
 
-    def adopter(email, adopted_at:, id: nil, **details)
+    def adopter(email, adopted_at:, added_at: adopted_at, id: nil, **details)
+      register(email, id, details) { |person| @shelterluv.add(person, adopted_at: adopted_at, added_at: added_at) }
+    end
+
+    # Someone in Shelterluv who never adopted: a foster, a volunteer, a donor.
+    def person(email, added_at:, id: nil, **details)
+      register(email, id, details) { |person| @shelterluv.add(person, added_at: added_at) }
+    end
+
+    def register(email, id, details)
       @next_person_id = (@next_person_id || 0) + 1
       person = build_person(id: id || @next_person_id.to_s, email: email, **details)
-      @shelterluv.add(person, adopted_at: adopted_at)
+      yield person
       person
     end
 
     def last_run_at(time)
-      @store.record_run(mode: :full, started_at: time, finished_at: time, months: 24, counts: {})
+      @store.record_run(mode: :full, started_at: time, finished_at: time, counts: {})
     end
 
-    # The phone and address tallies a sync should report: zero except as given.
+    # The tag, email, phone and address tallies a sync should report: zero except as given.
     def details(**given)
       Sync::DETAILS.to_h { |detail| [detail, 0] }.merge(given)
-    end
-
-    def subscriptions
-      givebutter.creations.to_h { |creation| [creation.person.email, creation.subscribed] }
     end
 
     def sync(mode: :full, **)

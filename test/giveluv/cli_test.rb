@@ -62,105 +62,97 @@ module Giveluv
     end
 
     def test_status_after_a_sync
-      stub_apis(adopters: [adopter(1, recent: true), adopter(2, recent: false)])
+      stub_apis(people: [adopter(1, recent: true), adopter(2, recent: false)])
       write_exclusions("someone@example.com\n")
-      giveluv("full", "--months", "36")
+      giveluv("full")
 
       out, = giveluv("status")
 
-      assert_match(/Last sync\s+full, \d{4}-\d\d-\d\d \d\d:\d\d UTC, 36-month window/, out)
+      assert_match(/Last sync\s+full, \d{4}-\d\d-\d\d \d\d:\d\d UTC$/m, out)
       assert_includes out, "(1 address)"
     end
 
     # -- full sync ---------------------------------------------------------
 
-    def test_full_sync_creates_active_and_inactive_contacts
-      stub_apis(adopters: [adopter(1, recent: true), adopter(2, recent: false)])
+    def test_full_sync_creates_everyone_subscribed_with_attributes_as_tags
+      attributes = [{ "Internal-ID" => "9", "AttributeName" => "Foster", "Publish" => "No" }]
+      stub_apis(people: [adopter(1, { "Attributes" => attributes }, recent: true), adopter(2, recent: false),
+                         person(3)])
 
       out, err = giveluv("full")
 
       assert_empty err
       assert_includes out, "Full sync\n"
-      assert_match(/Created subscribed\s+1$/, out)
-      assert_match(/Created unsubscribed\s+1$/, out)
+      assert_match(/Created\s+3$/, out)
       assert_equal [
         { "first_name" => "Pat", "last_name" => "Adopter", "primary_email" => "adopter1@example.com",
-          "email_subscription" => true, "tags" => ["giveluv"] },
+          "email_subscription" => true, "tags" => ["Foster"] },
         { "first_name" => "Pat", "last_name" => "Adopter", "primary_email" => "adopter2@example.com",
-          "email_subscription" => false, "tags" => ["giveluv"] }
+          "email_subscription" => true, "tags" => [] },
+        { "first_name" => "Pat", "last_name" => "Person", "primary_email" => "person3@example.com",
+          "email_subscription" => true, "tags" => [] }
       ], @created
+      assert_equal([%w[limit offset]], @people_queries.map { |query| query.keys.sort })
     end
 
-    def test_full_sync_skips_existing_and_excluded_adopters
-      stub_apis(adopters: [adopter(1, recent: true), adopter(2, recent: true), adopter(3, recent: true)],
+    def test_full_sync_leaves_complete_contacts_alone_and_skips_excluded_people
+      stub_apis(people: [adopter(1, recent: true), adopter(2, recent: true), adopter(3, recent: true)],
                 contacts: [contact(50, "ADOPTER1@example.com")])
       write_exclusions("adopter2@example.com  # asked us not to\n")
 
       out, = giveluv("full")
 
-      assert_match(/Left alone \(untagged\)\s+1$/, out)
+      assert_match(/Already complete\s+1$/, out)
       assert_match(/Excluded\s+1$/, out)
+      assert_empty @tagged
       assert_equal(["adopter3@example.com"], @created.map { |body| body["primary_email"] })
     end
 
-    def test_months_moves_the_cutoff_sent_to_shelterluv
-      stub_apis(adopters: [])
-
-      giveluv("full", "--months", "36")
-
-      expected = (Time.now.utc.to_datetime << 36).to_time.to_i
-      froms = @people_queries.filter_map { |query| query["from"]&.to_i }
-
-      assert_equal 1, froms.size
-      assert_in_delta expected, froms.first, 120
-    end
-
-    def test_months_falls_back_to_the_config_file
-      write_config("active_months: 60\n")
-      stub_apis(adopters: [])
-
-      out, = giveluv("full")
-
-      assert_includes out, "Active window    60 months"
-    end
-
-    def test_months_must_be_a_positive_whole_number
-      stub_apis(adopters: [])
-
-      ["0", "1.5"].each do |value|
-        _, err = giveluv("full", "--months", value, exits: true)
-
-        assert_includes err, "--months must be a positive whole number"
-      end
-      assert_not_requested :get, CONTACTS, query: hash_including({})
-    end
-
     def test_dry_run_reports_without_writing_anything
-      stub_apis(adopters: [adopter(1, recent: true)])
+      stub_apis(people: [adopter(1, recent: true)])
 
       out, = giveluv("full", "--dry-run")
 
       assert_includes out, "Full sync (dry run, nothing was changed)"
-      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created\s+1$/, out)
       assert_empty @created
       assert_match(/Last sync\s+never/, giveluv("status").first)
     end
 
-    def test_full_sync_refreshes_tagged_contacts_and_leaves_untagged_ones_alone
-      stub_apis(adopters: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true),
-                           adopter(2, { "Phone" => "(530) 555-0101" }, recent: true)],
-                contacts: [contact(50, "adopter1@example.com", tags: ["giveluv"]), contact(51, "adopter2@example.com")])
-      stub_request(:put, "#{CONTACTS}/50").to_return(json_response({}))
+    def test_full_sync_adds_what_existing_contacts_lack_under_their_own_names
+      stub_apis(people: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true),
+                         adopter(2, { "Phone" => "(530) 555-0101" }, recent: true)],
+                contacts: [contact(50, "adopter1@example.com", tags: ["Donor"]),
+                           contact(51, "adopter2@example.com", first_name: "Chris", last_name: "Donor")])
+      stub_request(:put, %r{#{CONTACTS}/5\d}).to_return(json_response({}))
 
       out, err = giveluv("full")
 
       assert_empty err
-      assert_match(/Updated \(tagged\)\s+1$/, out)
-      assert_match(/Left alone \(untagged\)\s+1$/, out)
-      assert_requested :put, "#{CONTACTS}/50",
-                       body: hash_including("phones" => [{ "value" => "+15305550100", "is_primary" => true }])
-      assert_not_requested :put, "#{CONTACTS}/51"
+      assert_match(/Updated\s+2$/, out)
+      assert_requested :put, "#{CONTACTS}/50", body: {
+        "first_name" => "Pat", "last_name" => "Adopter", "phones" => [{ "value" => "+15305550100",
+                                                                        "is_primary" => true }]
+      }
+      assert_requested :put, "#{CONTACTS}/51", body: {
+        "first_name" => "Chris", "last_name" => "Donor", "phones" => [{ "value" => "+15305550101",
+                                                                        "is_primary" => true }]
+      }
+      assert_empty @tagged
       assert_empty @created
+    end
+
+    def test_full_sync_leaves_a_contact_that_already_has_everything_alone
+      stub_apis(people: [adopter(3, { "Phone" => "(530) 555-0102" }, recent: true)],
+                contacts: [contact(52, "adopter3@example.com", tags: ["Donor"], phones: ["530-555-0102"])])
+
+      out, err = giveluv("full")
+
+      assert_empty err
+      assert_match(/Already complete\s+1$/, out)
+      assert_match(/Phones already there\s+1$/, out)
+      assert_not_requested :put, /givebutter/
+      assert_not_requested :post, /givebutter/
     end
 
     # -- phone numbers and addresses ---------------------------------------
@@ -168,14 +160,14 @@ module Giveluv
     def test_full_sync_adds_the_phone_number_and_address_after_creating_the_contact
       details = { "Phone" => "(530) 555-0100", "Street" => "12 Main St", "City" => "Yreka", "State" => "CA",
                   "Zip" => "96097" }
-      stub_apis(adopters: [adopter(1, details, recent: true)])
+      stub_apis(people: [adopter(1, details, recent: true)])
       stub_request(:put, "#{CONTACTS}/9001").to_return(json_response({}))
 
       out, err = giveluv("full")
 
       assert_empty err
-      assert_match(/Phones set\s+1$/, out)
-      assert_match(/Addresses set\s+1$/, out)
+      assert_match(/Phones added\s+1$/, out)
+      assert_match(/Addresses added\s+1$/, out)
       assert_equal %w[first_name last_name primary_email email_subscription tags], @created.first.keys
       assert_requested(:put, "#{CONTACTS}/9001") do |request|
         body = JSON.parse(request.body)
@@ -188,12 +180,12 @@ module Giveluv
     end
 
     def test_a_rejected_phone_number_is_a_warning_and_the_sync_still_succeeds
-      stub_apis(adopters: [adopter(1, { "Phone" => "530-555-0100" }, recent: true)])
+      stub_apis(people: [adopter(1, { "Phone" => "530-555-0100" }, recent: true)])
       stub_request(:put, "#{CONTACTS}/9001").to_return(json_response({ "message" => "Invalid phone." }, status: 422))
 
       out, err = giveluv("full")
 
-      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created\s+1$/, out)
       assert_match(/Phones rejected\s+1$/, out)
       assert_match(/Failed\s+0$/, out)
       assert_includes err, "phone rejected: adopter1@example.com [Shelterluv 1]"
@@ -201,48 +193,51 @@ module Giveluv
     end
 
     def test_an_unusable_phone_number_is_counted_and_not_sent
-      stub_apis(adopters: [adopter(1, { "Phone" => "555-0100" }, recent: true)])
+      stub_apis(people: [adopter(1, { "Phone" => "555-0100" }, recent: true)])
 
       out, err = giveluv("full")
 
       assert_empty err
-      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created\s+1$/, out)
       assert_match(/Phones unusable\s+1$/, out)
       assert_not_requested :put, /givebutter/
     end
 
     # -- report ------------------------------------------------------------
 
-    def test_report_writes_a_csv_of_every_adopter
-      stub_apis(adopters: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true), adopter(2, recent: false),
-                           adopter(3, recent: true)],
-                contacts: [contact(50, "adopter3@example.com")])
+    def test_report_writes_a_csv_of_every_person
+      stub_apis(people: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true), adopter(2, recent: false),
+                         adopter(3, recent: true), adopter(4, recent: true)],
+                contacts: [contact(50, "adopter3@example.com", first_name: "Chris", last_name: "Donor"),
+                           contact(51, "adopter4@example.com", tags: ["giveluv"], phones: [])])
       path = File.join(@home, "review.csv")
 
       out, = giveluv("full", "--report", path)
       table = CSV.parse(File.read(path, encoding: "UTF-8").delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
 
       assert_equal Report::HEADERS, table.headers
-      assert_equal ["Create, subscribed", "Create, unsubscribed", "Skip"], table["Action"]
-      assert_equal %w[adopter1@example.com adopter2@example.com adopter3@example.com], table["Email"]
-      assert_equal ["(530) 555-0100", nil, nil], table["Phone"]
-      assert_equal [nil, nil, "50"], table["Givebutter ID"]
-      assert_includes out, "Report written to #{path} (3 adopters)"
+      assert_equal %w[Create Create Skip Skip], table["Action"]
+      assert_equal ["(530) 555-0100", nil, nil, nil], table["Phone"]
+      assert_equal [nil, nil, nil, nil], table["Tags to add"]
+      assert_equal([[nil, nil], [nil, nil], ["50", "Chris Donor"], ["51", "Pat Adopter"]],
+                   table.map { |row| row.values_at("Givebutter ID", "Givebutter name") })
+      assert_includes out, "Report written to #{path} (4 people)"
     end
 
     def test_report_makes_no_changes_to_givebutter_or_the_database
-      stub_apis(adopters: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true)])
+      stub_apis(people: [adopter(1, { "Phone" => "(530) 555-0100" }, recent: true)])
 
       out, = giveluv("full", "--report", File.join(@home, "review.csv"))
 
       assert_includes out, "Full sync (dry run, nothing was changed)"
       assert_empty @created
       assert_not_requested :put, /givebutter/
+      assert_not_requested :post, /givebutter/
       assert_match(/Last sync\s+never/, giveluv("status").first)
     end
 
     def test_report_into_a_missing_folder_fails_before_contacting_either_service
-      stub_apis(adopters: [])
+      stub_apis(people: [])
 
       _, err = giveluv("full", "--report", File.join(@home, "nope", "review.csv"), exits: true)
 
@@ -250,37 +245,40 @@ module Giveluv
       assert_not_requested :get, CONTACTS, query: hash_including({})
     end
 
-    def test_verbose_logs_each_adopter_to_stderr
-      stub_apis(adopters: [adopter(1, recent: true)])
+    def test_verbose_logs_each_person_to_stderr
+      stub_apis(people: [adopter(1, recent: true)])
 
       _, err = giveluv("full", "--verbose")
 
-      assert_includes err, "created_active: adopter1@example.com [Shelterluv 1]"
+      assert_includes err, "created: adopter1@example.com [Shelterluv 1]"
     end
 
     # -- incremental sync --------------------------------------------------
 
     def test_incremental_refuses_to_run_before_a_full_sync
-      stub_apis(adopters: [])
+      stub_apis(people: [])
 
       _, err = giveluv("incremental", exits: true)
 
       assert_includes err, "Run `giveluv full` first."
     end
 
-    def test_incremental_asks_shelterluv_only_for_adopters_since_the_last_sync
-      stub_apis(adopters: [])
+    def test_incremental_asks_shelterluv_only_for_people_added_or_adopting_since_the_last_sync
+      stub_apis(people: [])
       giveluv("full")
       started = Time.now.to_i
       WebMock.reset!
-      stub_apis(adopters: [adopter(7, recent: true)])
+      stub_apis(people: [adopter(7, recent: true)])
 
       out, = giveluv("incremental")
 
       assert_includes out, "Incremental sync\n"
-      assert_match(/Created subscribed\s+1$/, out)
-      assert_equal 1, @people_queries.size
-      assert_in_delta started - Sync::OVERLAP, @people_queries.first.fetch("from").to_i, 120
+      assert_match(/Created\s+1$/, out)
+      assert_equal 1, @created.size
+      froms = @people_queries.map { |query| query.fetch("from").to_i }
+
+      assert_equal 2, froms.size
+      froms.each { |from| assert_in_delta started - Sync::OVERLAP, from, 120 }
     end
 
     # -- review from exported files ----------------------------------------
@@ -299,7 +297,7 @@ module Giveluv
       assert_empty err
       assert_includes out, "Review from exported files (dry run, nothing was changed)"
       assert_match(/Givebutter\s+2 contacts/, out)
-      assert_equal ["Create, subscribed", "Create, unsubscribed", "Skip"], table["Action"]
+      assert_equal %w[Create Create Skip], table["Action"]
       assert_equal ["(530) 555-0100", nil, nil], table["Phone"]
       assert_equal [nil, nil, "50"], table["Givebutter ID"]
     end
@@ -309,20 +307,19 @@ module Giveluv
 
       out, = giveluv("review", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
 
-      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created\s+1$/, out)
       refute_includes out, "Report written"
       assert_match(/Last sync\s+never/, giveluv("status").first)
     end
 
-    def test_review_honours_months_and_the_exclusion_list
+    def test_review_honours_the_exclusion_list
       write_exports(people: [[old, "SISK-P-1", "Pat Adopter", nil, "pat@example.com"],
                              [recent, "SISK-P-2", "Sam Adopter", nil, "sam@example.com"]], contacts: [])
       write_exclusions("sam@example.com\n")
 
-      out, = giveluv("review", "--months", "48", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
+      out, = giveluv("review", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files)
 
-      assert_includes out, "Active window    48 months"
-      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created\s+1$/, out)
       assert_match(/Excluded\s+1$/, out)
     end
 
@@ -350,7 +347,7 @@ module Giveluv
       rest = CSV.parse(File.read(report_path).delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
 
       assert_includes out, "Import file written to #{import_path} (1 contact)"
-      assert_includes out, "Report written to #{report_path} (2 adopters)"
+      assert_includes out, "Report written to #{report_path} (2 people)"
       assert_equal Givebutter::ImportFile::HEADERS, import.headers
       assert_equal([["Pat", "Adopter", "pat@example.com", "+15305550100", "yes"]],
                    import.map do |row|
@@ -373,7 +370,7 @@ module Giveluv
     end
 
     def test_an_import_file_alone_implies_a_dry_run
-      stub_apis(adopters: [adopter(1, recent: true)])
+      stub_apis(people: [adopter(1, recent: true)])
       path = File.join(@home, "import.csv")
 
       out, = giveluv("full", "--import", path)
@@ -406,18 +403,18 @@ module Giveluv
       @env["SHELTERLUV_API_KEY"] = nil
       @env["GIVEBUTTER_API_KEY"] = nil
       write_config("shelterluv_api_key: sl-from-file\ngivebutter_api_key: gb-from-file\n")
-      stub_apis(adopters: [])
+      stub_apis(people: [])
 
       giveluv("full")
 
       assert_requested :get, PEOPLE, query: hash_including({}), headers: { "Authorization" => "Bearer sl-from-file" },
-                                     times: 2
+                                     times: 1
       assert_requested :get, CONTACTS, query: hash_including({}), headers: { "Authorization" => "Bearer gb-from-file" }
     end
 
     def test_a_readable_config_file_draws_a_warning
-      write_config("active_months: 24\n", mode: 0o644)
-      stub_apis(adopters: [])
+      write_config("country: US\n", mode: 0o644)
+      stub_apis(people: [])
 
       _, err = giveluv("full")
 
@@ -425,6 +422,7 @@ module Giveluv
     end
 
     def test_a_rejected_api_key_stops_the_sync
+      stub_apis(people: [])
       stub_request(:get, CONTACTS).with(query: hash_including({}))
                                   .to_return(json_response({ "message" => "Unauthenticated." }, status: 401))
 
@@ -434,18 +432,27 @@ module Giveluv
       assert_match(/Last sync\s+never/, giveluv("status").first)
     end
 
+    def test_a_shelterluv_key_without_the_people_scope_stops_the_sync_before_reading_givebutter
+      stub_request(:get, PEOPLE).with(query: hash_including({})).to_return(json_response([], status: 403))
+
+      _, err = giveluv("full", exits: true)
+
+      assert_includes err, "Shelterluv responded with HTTP 403: the API key has no People scope"
+      assert_not_requested :get, CONTACTS, query: hash_including({})
+    end
+
     def test_a_rejected_contact_is_reported_and_exits_nonzero_after_finishing
-      stub_apis(adopters: [adopter(1, recent: true), adopter(2, recent: true)])
+      stub_apis(people: [adopter(1, recent: true), adopter(2, recent: true)])
       stub_request(:post, CONTACTS).with(body: hash_including("primary_email" => "adopter1@example.com"))
                                    .to_return(json_response({ "message" => "The name is required." }, status: 422))
 
       out, err = giveluv("full", exits: true)
 
       assert_match(/Failed\s+1$/, out)
-      assert_match(/Created subscribed\s+1$/, out)
+      assert_match(/Created\s+1$/, out)
       assert_includes err, "failed: adopter1@example.com [Shelterluv 1]"
       assert_includes err, "The name is required."
-      assert_includes err, "1 adopter failed"
+      assert_includes err, "1 person failed"
     end
 
     private
@@ -494,33 +501,50 @@ module Giveluv
     end
 
     # `extra` adds or overrides fields on the Shelterluv record, such as "Phone".
+    # A recent adopter was also added to Shelterluv recently.
     def adopter(number, extra = {}, recent:)
       record = { "Internal-ID" => number.to_s, "Firstname" => "Pat", "Lastname" => "Adopter",
                  "Email" => "adopter#{number}@example.com" }
-      { recent: recent, record: record.merge(extra) }
+      { recent: recent, adopter: true, record: record.merge(extra) }
     end
 
-    def contact(id, email, tags: [], subscribed: true)
-      { "id" => id, "first_name" => "Pat", "last_name" => "Adopter", "primary_email" => email,
-        "emails" => [], "tags" => tags, "is_email_subscribed" => subscribed }
+    # Someone in Shelterluv who never adopted, added long ago.
+    def person(number, extra = {})
+      record = { "Internal-ID" => number.to_s, "Firstname" => "Pat", "Lastname" => "Person",
+                 "Email" => "person#{number}@example.com" }
+      { recent: false, adopter: false, record: record.merge(extra) }
     end
 
-    # Stubs both APIs. Shelterluv returns every adopter, or only the recent
-    # ones when asked with `from`. Givebutter lists `contacts` and accepts
-    # new ones, recording each request body in @created.
-    def stub_apis(adopters:, contacts: [])
+    def contact(id, email, tags: [], subscribed: true, first_name: "Pat", last_name: "Adopter", phones: [])
+      { "id" => id, "type" => "individual", "first_name" => first_name, "last_name" => last_name,
+        "primary_email" => email, "emails" => [], "primary_phone" => phones.first, "phones" => phones,
+        "addresses" => [], "tags" => tags, "is_email_subscribed" => subscribed }
+    end
+
+    # Stubs both APIs. Shelterluv returns every person, only the adopters
+    # when asked with `type`, and only the recent ones when asked with `from`.
+    # Givebutter lists `contacts` and accepts new ones and tags, recording
+    # each request in @created and @tagged.
+    def stub_apis(people:, contacts: [])
       @people_queries = []
+      @tagged = []
       stub_request(:get, PEOPLE).with(query: hash_including({})).to_return do |request|
         query = URI.decode_www_form(request.uri.query.to_s).to_h
         @people_queries << query
-        people = adopters.select { |entry| entry[:recent] || !query.key?("from") }.map { |entry| entry[:record] }
-        json_response({ "success" => 1, "people" => people, "has_more" => false })
+        matching = people.select do |entry|
+          (entry[:adopter] || !query.key?("type")) && (entry[:recent] || !query.key?("from"))
+        end
+        json_response({ "success" => 1, "people" => matching.map { |entry| entry[:record] }, "has_more" => false })
       end
       stub_request(:get, CONTACTS).with(query: hash_including({}))
                                   .to_return(json_response({ "data" => contacts, "links" => { "next" => nil } }))
       stub_request(:post, CONTACTS).to_return do |request|
         @created << JSON.parse(request.body)
         json_response(contact(9000 + @created.size, @created.last["primary_email"]))
+      end
+      stub_request(:post, %r{#{CONTACTS}/\d+/tags/add}).to_return do |request|
+        @tagged << [request.uri.path[%r{contacts/(\d+)}, 1].to_i, JSON.parse(request.body)["tags"]]
+        json_response({})
       end
     end
   end

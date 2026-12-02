@@ -3,7 +3,7 @@
 module Giveluv
   module Givebutter
     # The slice of the Givebutter API the sync uses: list every contact,
-    # create one, and set its phone and address.
+    # create one, add tags, and fill in a missing phone number or address.
     class Client
       SERVICE = "Givebutter"
       PAGE_SIZE = 100 # the API's maximum
@@ -28,42 +28,51 @@ module Giveluv
         end
       end
 
-      # Creates a contact for a Shelterluv person. Only the name and email
-      # are sent, so a bad phone number or address can't sink the contact;
-      # those follow separately.
-      def create_contact(person, tags:, subscribed:)
-        body = @http.post("contacts", {
-                            first_name: person.first_name,
-                            last_name: person.last_name,
-                            primary_email: person.email,
-                            email_subscription: subscribed,
-                            tags: tags
-                          })
-        Contact.from_api(unwrap(body))
+      # Creates a subscribed contact for a Shelterluv person. Only the name,
+      # emails and tags are sent, so a bad phone number or address can't sink
+      # the contact; those follow separately. Givebutter also dedupes a new
+      # contact against existing phone numbers, so leaving the phone out
+      # keeps two people who share one from being merged.
+      def create_contact(person, tags:, emails: [])
+        fields = { first_name: person.first_name, last_name: person.last_name, primary_email: person.email,
+                   email_subscription: true, tags: tags }
+        # Givebutter's schema says a list of strings; the API wants objects.
+        fields[:emails] = emails.map { |email| { value: email, type: "personal" } } unless emails.empty?
+        Contact.from_api(unwrap(@http.post("contacts", fields)))
       end
 
-      # Sets the person's phone number. Text messages stay switched off:
-      # adopters gave a number for the adoption, not for texts.
-      def add_phone(contact, person)
-        update(contact, person, phones: [{ value: person.phone, is_primary: true }], sms_opt_in: false)
+      # Adds tags to a contact, keeping the ones it already has. (Sending
+      # `tags` on an update replaces them.)
+      def add_tags(contact, tags)
+        @http.post("contacts/#{contact.id}/tags/add", { tags: tags })
+        nil
       end
 
-      # Sets the person's postal address. With `unsubscribe_mail`, the contact
-      # is also unsubscribed from mail, to keep a new inactive contact out of
-      # mailed appeals; otherwise the mail subscription isn't mentioned.
-      def add_address(contact, person, country:, unsubscribe_mail: false)
-        address = person.address
-        fields = { addresses: [{ address_1: address.street, address_2: address.unit, city: address.city,
-                                 state: address.state, zipcode: address.zip, country: country, is_primary: true }] }
-        fields[:address_subscription] = false if unsubscribe_mail
-        update(contact, person, fields)
+      # Sets the phone number of a contact that has none, under `names`, the
+      # first and last name to send. With `texting_off`, text messages are
+      # switched off too, which is only for a contact giveluv has just
+      # created: people gave a number for the adoption, not for texts.
+      def add_phone(contact, number, names:, texting_off: false)
+        fields = { phones: [{ value: number, is_primary: true }] }
+        fields[:sms_opt_in] = false if texting_off
+        update(contact, names, fields)
+      end
+
+      # Sets the postal address of a contact that has none. The mail
+      # subscription isn't mentioned.
+      def add_address(contact, address, names:, country:)
+        update(contact, names, addresses: [{ address_1: address.street, address_2: address.unit, city: address.city,
+                                             state: address.state, zipcode: address.zip, country: country,
+                                             is_primary: true }])
       end
 
       private
 
-      # The name rides along because Givebutter requires one on every update.
-      def update(contact, named, fields)
-        @http.put("contacts/#{contact.id}", { first_name: named.first_name, last_name: named.last_name }.merge(fields))
+      # A name rides along because Givebutter requires one on every update;
+      # nothing else about the contact is sent.
+      def update(contact, names, fields)
+        first_name, last_name = names
+        @http.put("contacts/#{contact.id}", { first_name: first_name, last_name: last_name }.merge(fields))
         nil
       end
 
