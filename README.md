@@ -4,8 +4,6 @@ Syncs people from [Shelterluv](https://www.shelterluv.com) into
 [Givebutter](https://givebutter.com) contacts, and loads donors from
 [Mightycause](https://www.mightycause.com) donation exports the same way.
 
-- Reads every person in Shelterluv: adopters, fosters, volunteers, donors,
-  anyone with a record.
 - Dedupes on email against every existing Givebutter contact, including each
   contact's additional addresses and a company's point of contact, using the
   person's primary and secondary Shelterluv emails.
