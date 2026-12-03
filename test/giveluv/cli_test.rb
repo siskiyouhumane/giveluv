@@ -330,7 +330,7 @@ module Giveluv
 
       _, err = giveluv("review", "--shelterluv", @shelterluv_file, "--givebutter", *@givebutter_files, exits: true)
 
-      assert_includes err, "#{@givebutter_files.first} has no Givebutter Contact ID"
+      assert_includes err, "#{@givebutter_files.first} is missing the Givebutter Contact ID"
       refute_includes err, ".rb:"
     end
 
@@ -349,7 +349,7 @@ module Giveluv
 
       assert_includes out, "Import file written to #{import_path} (1 contact)"
       assert_includes out, "Report written to #{report_path} (2 people)"
-      assert_equal Givebutter::ImportFile::HEADERS, import.headers
+      assert_equal ImportFile::HEADERS, import.headers
       assert_equal([["Pat", "Adopter", "pat@example.com", "+15305550100", "yes"]],
                    import.map do |row|
                      row.values_at("First Name", "Last Name", "Primary Email", "Primary Phone Number",
@@ -366,7 +366,7 @@ module Giveluv
               "--givebutter", *@givebutter_files)
       import = CSV.parse(File.read(path, encoding: "bom|utf-8"), headers: true)
 
-      assert_equal Givebutter::ImportFile::HEADERS - Givebutter::ImportFile::DETAIL_HEADERS, import.headers
+      assert_equal ImportFile::HEADERS - ImportFile::DETAIL_HEADERS, import.headers
       assert_equal ["pat@example.com"], import["Primary Email"]
     end
 
@@ -541,7 +541,8 @@ module Giveluv
 
       _, err = giveluv("mightycause", path, exits: true)
 
-      assert_includes err, "has no Donor First Name, Donor Last Name columns"
+      assert_includes err, "is missing the Donor First Name and Donor Last Name columns"
+      assert_includes err, "A Mightycause donations export must include these columns: Tracking #, Donor First Name"
       refute_includes err, ".rb:"
     end
 
@@ -610,7 +611,7 @@ module Giveluv
 
       _, err = giveluv("apply", path, exits: true)
 
-      assert_includes err, "has no Givebutter ID"
+      assert_includes err, "is missing the Givebutter ID, Givebutter name"
       refute_includes err, ".rb:"
     end
 

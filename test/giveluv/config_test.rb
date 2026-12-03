@@ -62,8 +62,8 @@ module Giveluv
       config = Config.new
 
       assert_equal "US", config.country
-      assert_equal "https://new.shelterluv.com/api/v1/", config.shelterluv_url
-      assert_equal "https://api.givebutter.com/v1/", config.givebutter_url
+      assert_equal "https://new.shelterluv.com", config.shelterluv_url
+      assert_equal "https://api.givebutter.com", config.givebutter_url
     end
 
     def test_the_file_overrides_defaults

@@ -27,9 +27,11 @@ Gem::Specification.new do |spec|
   spec.require_paths = ["lib"]
 
   spec.add_dependency "csv", "~> 3.2"
+  spec.add_dependency "givebutter", "~> 0.1"
   spec.add_dependency "logger", "~> 1.6"
   spec.add_dependency "rexml", "~> 3.3"
   spec.add_dependency "rubyzip", "~> 3.0"
+  spec.add_dependency "shelterluv", "~> 0.1"
   spec.add_dependency "sqlite3", "~> 2.0"
   spec.add_dependency "thor", "~> 1.3"
 end

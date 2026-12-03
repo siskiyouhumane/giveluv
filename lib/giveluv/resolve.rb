@@ -69,11 +69,7 @@ module Giveluv
 
     def fetch(conflict)
       @givebutter.contact(conflict.contact_id)
-    rescue AuthenticationError, RetriesExhaustedError
-      raise
-    rescue APIError => e
-      raise unless e.status == 404
-
+    rescue Givebutter::NotFoundError
       nil
     end
 
@@ -107,9 +103,9 @@ module Giveluv
     def write(kind, conflict)
       yield unless @dry_run
       detail(kind, :applied, nil)
-    rescue AuthenticationError, RetriesExhaustedError
+    rescue *FATAL_API_ERRORS
       raise
-    rescue APIError => e
+    rescue Givebutter::APIError => e
       @failures << [conflict, e]
       detail(kind, :rejected, "Givebutter rejected the #{kind}: #{e.message}")
     end

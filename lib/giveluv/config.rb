@@ -10,8 +10,8 @@ module Giveluv
       "country" => "US",
       "ignore_attributes" => [],
       "campaign" => nil,
-      "shelterluv_url" => "https://new.shelterluv.com/api/v1/",
-      "givebutter_url" => "https://api.givebutter.com/v1/"
+      "shelterluv_url" => "https://new.shelterluv.com",
+      "givebutter_url" => "https://api.givebutter.com"
     }.freeze
 
     API_KEYS = {

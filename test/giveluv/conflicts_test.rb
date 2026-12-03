@@ -92,7 +92,7 @@ module Giveluv
 
         error = assert_raises(ExportError) { Conflicts.read(path) }
 
-        assert_includes error.message, "has no Givebutter name"
+        assert_includes error.message, "conflicts.csv is missing the Givebutter name, Email, First name"
       end
     end
 

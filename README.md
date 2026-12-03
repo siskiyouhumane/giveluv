@@ -37,6 +37,13 @@ bundle install
 bundle exec rake install   # builds the gem and installs the giveluv command
 ```
 
+giveluv talks to the two services through the
+[givebutter](https://github.com/siskiyouhumane/givebutter) and
+[shelterluv](https://github.com/siskiyouhumane/shelterluv) gems, general
+purpose Ruby clients for each API that live in the directories next to this
+one and are usable on their own. giveluv keeps only what is particular to
+the sync: matching, the rules for what to send, and the report files.
+
 ## Set up
 
 ```sh
@@ -134,18 +141,34 @@ giveluv review review.csv --shelterluv people.xlsx --givebutter contacts.csv com
 when the keys aren't to hand. It changes nothing, in Givebutter or locally.
 
 - `--shelterluv` takes one or more Shelterluv custom reports (`.xlsx` or
-  `.csv`) with **Person ID**, **Name** and **Primary Email** columns.
-  **Street Address 1**, **Street Address 2**, **City**, **State**, **Zip**,
-  **Primary Phone**, **Secondary Email**, **Attributes** (comma- or
-  semicolon-separated) and **Dangerous Flag** (yes/no) are used when
-  present. A single **Name** column is split on its last word; **First Name**
-  and **Last Name** columns are used instead when the report has them.
-  Shelterluv exports at most five years per report, so pass every report
-  needed to cover everyone; a person in more than one is taken from the
-  first.
-- `--givebutter` takes Givebutter's contact exports. Givebutter exports people
-  and companies as separate CSV files; pass both so company contacts are
-  deduped against too.
+  `.csv`) with **Person ID** and **Primary Email** columns and either a
+  **Name** column or **First Name** and **Last Name**. **Street Address 1**,
+  **Street Address 2**, **City**, **State**, **Zip**, **Primary Phone**,
+  **Secondary Email**, **Attributes** (comma- or semicolon-separated),
+  **Dangerous Flag** (yes/no) and **Date Created** are used when present. A
+  single **Name** column is split on its last word. Shelterluv exports at
+  most five years per report, so pass every report needed to cover everyone;
+  a person in more than one is taken from the first.
+- `--givebutter` takes Givebutter's contact exports, with **Givebutter
+  Contact ID**, **Primary Email**, **Additional Emails**, **Tags** and
+  **Engage Email Subscribed** columns and either **First Name** and **Last
+  Name** or **Company Name**. Givebutter exports people and companies as
+  separate CSV files; pass both so company contacts are deduped against too.
+
+Every file is checked for its columns before anything is read. Reports can
+be built with any columns, so a file missing one is refused with a message
+naming what is missing and listing every column the export should include,
+required and optional, to build it again:
+
+```
+people.xlsx is missing the Primary Email column.
+A Shelterluv people report must include these columns: Person ID, Primary Email, and either Name, or both First Name and Last Name.
+These columns are read when present: Street Address 1, Street Address 2, City, State, Zip, Primary Phone, Secondary Email, Attributes, Dangerous Flag, Date Created.
+Export the file again with the missing columns included.
+```
+
+The same check applies to Mightycause exports and to conflict reports fed
+to `giveluv apply`.
 
 Build the report to include everyone you want considered. The Givebutter
 exports aren't read for phone numbers or addresses, so the review lists every
@@ -494,6 +517,23 @@ bundle exec rake test
 
 The tests stub both APIs with WebMock and use an in-memory or temporary SQLite
 database. Nothing touches the network.
+
+The `Gemfile` points at the `givebutter` and `shelterluv` gems in the
+sibling directories (`../givebutter`, `../shelterluv`), so a change to either
+is picked up here at once; the gemspec asks for them by version for an
+install from RubyGems. Each gem has its own test suite: `bundle exec rake` in
+its directory.
+
+How the pieces divide:
+
+| Where | What |
+| --- | --- |
+| `givebutter` gem | Every Givebutter endpoint, pagination, retries, typed records, errors |
+| `shelterluv` gem | Every Shelterluv feed, pagination, retries, typed records, scope errors |
+| `Giveluv::GivebutterAPI` | The slice of Givebutter the sync uses and giveluv's rules for what it sends: a phone number is only added, a name rides along, texting off for new contacts |
+| `Giveluv::ShelterluvAPI` | People and adopters from Shelterluv as `Giveluv::Person` records |
+| `Giveluv::Person`, `Contact` | The normalized views of a person and a contact the sync compares |
+| `Giveluv::ShelterluvExport`, `GivebutterExport`, `MightycauseExport` | The same people and contacts read from exported files, each checked for its columns by `Giveluv::Columns` |
 
 ## License
 

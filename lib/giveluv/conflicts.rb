@@ -41,13 +41,13 @@ module Giveluv
 
       # The address to apply, or nil when there isn't one.
       def address
-        Shelterluv::Address.from_api("Street" => street, "Apartment" => unit, "City" => city, "State" => state,
-                                     "Zip" => zip)
+        Address.from_api("Street" => street, "Apartment" => unit, "City" => city, "State" => state,
+                         "Zip" => zip)
       end
 
       # Who the names in the row belong to, for a contact that lacks a name.
       def person
-        Shelterluv::Person.new(id: source_id.to_s, first_name: first_name.to_s, last_name: last_name.to_s)
+        Person.new(id: source_id.to_s, first_name: first_name.to_s, last_name: last_name.to_s)
       end
     end
 
@@ -96,11 +96,13 @@ module Giveluv
       items.empty? ? nil : items.join(", ").gsub(/\s*[\r\n]+\s*/, " ")
     end
 
+    REQUIRED = Columns.new("conflict report (as giveluv writes it)", required: HEADERS - ["Note"], optional: ["Note"])
+
     # Reads a conflict report back, however edited. A leading apostrophe,
     # which `write` puts before a value a spreadsheet might take for a
     # formula, is dropped.
     def self.read(path)
-      table = Table.load(path).require(*HEADERS - ["Note"])
+      table = REQUIRED.check!(Table.load(path))
       new(table.map { |row| from_row(row) })
     end
 

@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 module Giveluv
-  # Base class for every error giveluv raises on purpose.
+  # Base class for every error giveluv raises on purpose. The API gems raise
+  # their own: Givebutter::Error and Shelterluv::Error.
   class Error < StandardError; end
 
   # A config file is missing, unreadable, or lacks a required setting.
@@ -17,32 +18,16 @@ module Giveluv
     end
   end
 
-  # The request never got an answer: DNS, TLS, a timeout, a dropped socket.
-  class ConnectionError < Error; end
+  # The API errors after which nothing else in a run would succeed: a
+  # refused key, a key without the needed scope, rate limiting or server
+  # trouble that outlasted every retry. A run stops on these rather than
+  # failing one person at a time.
+  FATAL_API_ERRORS = [
+    Givebutter::AuthenticationError, Givebutter::AuthorizationError, Givebutter::RateLimitError,
+    Givebutter::ServerError, Shelterluv::AuthenticationError, Shelterluv::AuthorizationError,
+    Shelterluv::RateLimitError, Shelterluv::ServerError
+  ].freeze
 
-  # A remote API answered with something other than success.
-  class APIError < Error
-    attr_reader :service, :status, :body
-
-    def initialize(service:, status:, body: nil)
-      @service = service
-      @status = status
-      @body = body
-      super(["#{service} responded with HTTP #{status}", detail].compact.join(": "))
-    end
-
-    private
-
-    def detail
-      text = body.is_a?(Hash) ? (body["message"] || body["error_message"] || body["error"]) : body
-      text = text.to_s.strip
-      text.empty? ? nil : text[0, 200]
-    end
-  end
-
-  # The API key was rejected. Nothing else will work, so a sync aborts on this.
-  class AuthenticationError < APIError; end
-
-  # The API kept refusing or failing after every retry.
-  class RetriesExhaustedError < APIError; end
+  # Every error either API gem raises, for the command line to report.
+  API_ERRORS = [Givebutter::Error, Shelterluv::Error].freeze
 end

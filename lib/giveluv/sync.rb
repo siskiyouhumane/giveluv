@@ -90,7 +90,7 @@ module Giveluv
       def gifts? = gifts.values.sum.positive?
     end
 
-    # `source` is the Shelterluv client, a Shelterluv export or a donor file:
+    # `source` is the Shelterluv API, a Shelterluv export or a donor file:
     # anything that answers `people(since:)`. With `gifts: false`, the gifts
     # people carry are left unrecorded; otherwise they go under the campaign
     # whose code is `campaign`, which Givebutter requires.
@@ -119,7 +119,7 @@ module Giveluv
       people = each_person.to_a
       raise ConfigError, NO_CAMPAIGN if @gifts && @campaign.nil? && people.any?(&:gift)
 
-      @directory = Givebutter::Directory.new(@givebutter.contacts)
+      @directory = Directory.new(@givebutter.contacts)
       people.each { |person| process(person) }
       record_run unless @dry_run
       result
@@ -175,9 +175,9 @@ module Giveluv
       return [:duplicate] if @seen.include?(person.email)
 
       apply(person)
-    rescue AuthenticationError, RetriesExhaustedError
+    rescue *FATAL_API_ERRORS
       raise # nothing after this would succeed either
-    rescue APIError => e
+    rescue Givebutter::APIError => e
       @failures << Failure.new(person: person, error: e)
       [:failed]
     end
@@ -253,9 +253,9 @@ module Giveluv
     def add_detail(kind, person)
       yield unless @dry_run
       @details[:"#{kind}_added"] += 1
-    rescue AuthenticationError, RetriesExhaustedError
+    rescue *FATAL_API_ERRORS
       raise
-    rescue APIError => e
+    rescue Givebutter::APIError => e
       reject(kind, person, e.message)
     end
 
@@ -272,9 +272,9 @@ module Giveluv
 
       @givebutter.create_transaction(contact_for(person), person.gift, campaign: @campaign) unless @dry_run
       gift_outcome(:recorded, person)
-    rescue AuthenticationError, RetriesExhaustedError
+    rescue *FATAL_API_ERRORS
       raise
-    rescue APIError => e
+    rescue Givebutter::APIError => e
       @logger.warn("gift rejected: #{describe(person)}: #{e.message}")
       gift_outcome(:gift_rejected, person)
     end
@@ -301,7 +301,7 @@ module Giveluv
     # The ids of the gifts Givebutter holds already, read from its
     # transactions the first time a gift needs recording.
     def recorded
-      @recorded ||= @givebutter.transactions.filter_map { |transaction| Gifts.id_in(transaction["internal_note"]) }
+      @recorded ||= @givebutter.transactions.filter_map { |transaction| Gifts.id_in(transaction.internal_note) }
                                .to_set
     end
 

@@ -165,7 +165,7 @@ module Giveluv
 
     def test_a_rejected_phone_number_keeps_the_contact_and_still_tries_the_address
       log = StringIO.new
-      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422), step: :phone)
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422), step: :phone)
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address, id: "88")
 
       result = sync(logger: Logger.new(log))
@@ -178,7 +178,7 @@ module Giveluv
     end
 
     def test_a_rejected_address_keeps_the_contact_and_the_phone_number
-      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422), step: :address)
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422), step: :address)
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", address: build_address)
 
       result = sync
@@ -188,10 +188,10 @@ module Giveluv
     end
 
     def test_a_rejected_api_key_while_setting_a_phone_number_aborts
-      givebutter.fail_for("pat@example.com", AuthenticationError.new(service: "Givebutter", status: 401), step: :phone)
+      givebutter.fail_for("pat@example.com", Givebutter::AuthenticationError.new(status: 401), step: :phone)
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
 
-      assert_raises(AuthenticationError) { sync }
+      assert_raises(Givebutter::AuthenticationError) { sync }
 
       assert_nil @store.last_run
     end
@@ -321,7 +321,7 @@ module Giveluv
 
     def test_rejected_tags_on_an_existing_contact_are_a_warning_not_a_failure
       givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
-      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422), step: :tags)
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422), step: :tags)
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100", attributes: ["Foster"])
 
       result = sync
@@ -333,7 +333,7 @@ module Giveluv
 
     def test_a_rejected_detail_on_an_existing_contact_is_a_warning_not_a_failure
       givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
-      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422), step: :phone)
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422), step: :phone)
       adopter("pat@example.com", adopted_at: LAST_MONTH, phone: "+15305550100")
 
       result = sync
@@ -658,7 +658,7 @@ module Giveluv
     def test_a_gift_from_someone_without_a_contact_or_refunded_is_not_recorded
       person(nil, added_at: LAST_MONTH, gift: gift("1"))
       person("pat@example.com", added_at: LAST_MONTH, gift: gift("2", refund: "$ 25.00"))
-      givebutter.fail_for("sam@example.com", APIError.new(service: "Givebutter", status: 422, body: "No name"))
+      givebutter.fail_for("sam@example.com", Givebutter::ValidationError.new(status: 422, body: "No name"))
       person("sam@example.com", added_at: LAST_MONTH, gift: gift("3"))
       entries = []
 
@@ -670,7 +670,7 @@ module Giveluv
     end
 
     def test_a_rejected_gift_is_a_warning_and_the_person_still_counts_as_created
-      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422, body: "Bad amount"),
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422, body: "Bad amount"),
                           step: :gift)
       person("pat@example.com", added_at: LAST_MONTH, gift: gift("1"))
       log = StringIO.new
@@ -740,7 +740,7 @@ module Giveluv
     # -- failures ----------------------------------------------------------
 
     def test_one_rejected_contact_does_not_stop_the_rest
-      rejection = APIError.new(service: "Givebutter", status: 422, body: { "message" => "The name is required." })
+      rejection = Givebutter::ValidationError.new(status: 422, body: { "message" => "The name is required." })
       givebutter.fail_for("bad@example.com", rejection)
       bad = adopter("bad@example.com", adopted_at: LAST_MONTH)
       adopter("good@example.com", adopted_at: LAST_MONTH)
@@ -754,7 +754,7 @@ module Giveluv
     end
 
     def test_a_run_with_failures_is_still_recorded
-      givebutter.fail_for("bad@example.com", APIError.new(service: "Givebutter", status: 422))
+      givebutter.fail_for("bad@example.com", Givebutter::ValidationError.new(status: 422))
       adopter("bad@example.com", adopted_at: LAST_MONTH)
 
       sync
@@ -764,7 +764,7 @@ module Giveluv
 
     def test_a_failure_is_logged_with_the_person_and_the_reason
       log = StringIO.new
-      rejection = APIError.new(service: "Givebutter", status: 422, body: { "message" => "The name is required." })
+      rejection = Givebutter::ValidationError.new(status: 422, body: { "message" => "The name is required." })
       givebutter.fail_for("bad@example.com", rejection)
       adopter("bad@example.com", adopted_at: LAST_MONTH, id: "88")
 
@@ -776,21 +776,21 @@ module Giveluv
     end
 
     def test_a_rejected_api_key_aborts_without_recording_a_run
-      givebutter.fail_for("pat@example.com", AuthenticationError.new(service: "Givebutter", status: 401))
+      givebutter.fail_for("pat@example.com", Givebutter::AuthenticationError.new(status: 401))
       adopter("pat@example.com", adopted_at: LAST_MONTH)
       adopter("sam@example.com", adopted_at: LAST_MONTH)
 
-      assert_raises(AuthenticationError) { sync }
+      assert_raises(Givebutter::AuthenticationError) { sync }
 
       assert_empty givebutter.creations
       assert_nil @store.last_run
     end
 
     def test_exhausted_retries_abort_without_recording_a_run
-      givebutter.fail_for("pat@example.com", RetriesExhaustedError.new(service: "Givebutter", status: 429))
+      givebutter.fail_for("pat@example.com", Givebutter::RateLimitError.new(status: 429))
       adopter("pat@example.com", adopted_at: LAST_MONTH)
 
-      assert_raises(RetriesExhaustedError) { sync }
+      assert_raises(Givebutter::RateLimitError) { sync }
 
       assert_nil @store.last_run
     end

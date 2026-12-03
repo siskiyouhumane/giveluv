@@ -2,7 +2,7 @@
 
 module Giveluv
   module TestSupport
-    # Stands in for Shelterluv::Client. Each person is registered with the
+    # Stands in for ShelterluvAPI. Each person is registered with the
     # time they were added and, if they adopted, the time of their most
     # recent adoption, which is what the real API's `from` filter compares
     # against on each feed.
@@ -30,7 +30,7 @@ module Giveluv
       end
     end
 
-    # Stands in for Givebutter::Client, recording every write it is asked to make.
+    # Stands in for GivebutterAPI, recording every write it is asked to make.
     class FakeGivebutter
       Creation = Data.define(:person, :tags, :emails)
       Tagging = Data.define(:contact_id, :tags)
@@ -41,11 +41,11 @@ module Giveluv
       # `gifts` are the transactions created through this fake.
       attr_reader :creations, :taggings, :phones, :addresses, :gifts, :calls, :fetched
 
-      # `transactions` are the records Givebutter already holds, as its API
-      # lists them: hashes with an "internal_note".
+      # `transactions` are the records Givebutter already holds, as hashes
+      # with an "internal_note", answered as the gem's records.
       def initialize(contacts = [], transactions: [])
         @contacts = contacts
-        @existing_transactions = transactions
+        @existing_transactions = transactions.map { |attributes| ::Givebutter::Transaction.new(attributes) }
         @gifts = []
         @fetched = []
         @creations = []
@@ -82,14 +82,14 @@ module Giveluv
       def contact(id)
         @fetched << id.to_s
         @contacts.find { |contact| contact.id == id.to_s } ||
-          raise(APIError.new(service: "Givebutter", status: 404, body: "Not found"))
+          raise(::Givebutter::NotFoundError.new(status: 404, body: "Not found"))
       end
 
       def create_contact(person, tags:, emails: [])
         attempt(:create, person.email)
         @creations << Creation.new(person: person, tags: tags, emails: emails)
-        Givebutter::Contact.new(id: (@next_id += 1).to_s, first_name: person.first_name, last_name: person.last_name,
-                                emails: [person.email, *emails], tags: tags, subscribed: true)
+        Contact.new(id: (@next_id += 1).to_s, first_name: person.first_name, last_name: person.last_name,
+                    emails: [person.email, *emails], tags: tags, subscribed: true)
       end
 
       def add_tags(contact, tags)

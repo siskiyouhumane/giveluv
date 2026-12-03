@@ -107,7 +107,7 @@ module Giveluv
     end
 
     def test_a_rejected_change_is_a_failure_and_held_back
-      givebutter.fail_for("pat@example.com", APIError.new(service: "Givebutter", status: 422, body: "Bad phone"),
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422, body: "Bad phone"),
                           step: :phone)
 
       result = resolve(conflict(street: nil))
@@ -126,9 +126,9 @@ module Giveluv
     end
 
     def test_a_rejected_key_aborts
-      givebutter.fail_for("pat@example.com", AuthenticationError.new(service: "Givebutter", status: 401), step: :phone)
+      givebutter.fail_for("pat@example.com", Givebutter::AuthenticationError.new(status: 401), step: :phone)
 
-      assert_raises(AuthenticationError) { resolve(conflict) }
+      assert_raises(Givebutter::AuthenticationError) { resolve(conflict) }
     end
 
     private

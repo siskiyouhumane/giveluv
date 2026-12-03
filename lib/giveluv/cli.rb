@@ -133,8 +133,8 @@ module Giveluv
                                      "instead of the Shelterluv API"
     def full
       sync(:full) do |config|
-        shelterluv = options[:shelterluv] ? Shelterluv::Export.load(*options[:shelterluv]) : shelterluv_client(config)
-        [shelterluv, givebutter_client(config)]
+        shelterluv = options[:shelterluv] ? ShelterluvExport.load(*options[:shelterluv]) : ShelterluvAPI.connect(config)
+        [shelterluv, GivebutterAPI.connect(config)]
       end
     end
 
@@ -180,7 +180,7 @@ module Giveluv
     verbose_option
     def review(report_file = nil)
       sync(:full, title: "Review from exported files", report_path: report_file, dry_run: true) do
-        [Shelterluv::Export.load(*options[:shelterluv]), Givebutter::Export.load(*options[:givebutter])]
+        [ShelterluvExport.load(*options[:shelterluv]), GivebutterExport.load(*options[:givebutter])]
       end
     end
 
@@ -226,7 +226,7 @@ module Giveluv
       conflicts = options[:conflicts] || sibling(files.first, "-conflicts.csv")
       sync(:import, title: "Mightycause import", source: MIGHTYCAUSE, conflicts_path: conflicts,
                     gifts: options[:contributions] != false, campaign: options[:campaign]) do |config|
-        [Mightycause::Export.load(*files, tags: options[:tag] || []), givebutter_client(config)]
+        [MightycauseExport.load(*files, tags: options[:tag] || []), GivebutterAPI.connect(config)]
       end
     end
 
@@ -255,14 +255,14 @@ module Giveluv
       config = load_config
       remaining_path = expand(options[:conflicts] || sibling(file, "-remaining.csv"))
       conflicts = Conflicts.read(File.expand_path(file))
-      result = Resolve.new(conflicts: conflicts, givebutter: givebutter_client(config), config: config,
+      result = Resolve.new(conflicts: conflicts, givebutter: GivebutterAPI.connect(config), config: config,
                            dry_run: options[:dry_run] == true, logger: logger).call
       summarize_apply(result, conflicts.size)
       write_remaining(result, remaining_path)
       return if result.success?
 
       raise Thor::Error, "#{count(result.failures.size, 'row was', 'rows were')} rejected; see the warnings above."
-    rescue Giveluv::Error => e
+    rescue Giveluv::Error, *API_ERRORS => e
       raise Thor::Error, e.message
     end
 
@@ -290,8 +290,8 @@ module Giveluv
     private
 
     # Runs one sync. The block is given the config and returns the Shelterluv
-    # and Givebutter sources to read from, so the API clients are only built,
-    # and their keys only required, when they are going to be used.
+    # and Givebutter sources to read from, so the API connections are only
+    # made, and their keys only required, when they are going to be used.
     def sync(mode, title: "#{mode.to_s.capitalize} sync", source: SHELTERLUV, report_path: options[:report],
              conflicts_path: options[:conflicts], gifts: true, campaign: nil, dry_run: options[:dry_run] == true)
       config = load_config
@@ -308,20 +308,12 @@ module Giveluv
       return if result.success?
 
       raise Thor::Error, "#{count(result.failures.size, 'person', 'people')} failed; see the warnings above."
-    rescue Giveluv::Error => e
+    rescue Giveluv::Error, *API_ERRORS => e
       raise Thor::Error, e.message
     end
 
     def api_clients(config)
-      [shelterluv_client(config), givebutter_client(config)]
-    end
-
-    def shelterluv_client(config)
-      Shelterluv::Client.new(api_key: config.shelterluv_api_key, base_url: config.shelterluv_url)
-    end
-
-    def givebutter_client(config)
-      Givebutter::Client.new(api_key: config.givebutter_api_key, base_url: config.givebutter_url)
+      [ShelterluvAPI.connect(config), GivebutterAPI.connect(config)]
     end
 
     def build_sync(mode, config, store, source:, givebutter:, gifts:, campaign:, report:, dry_run:)
@@ -359,10 +351,10 @@ module Giveluv
 
       say ""
       if outputs[:import]
-        import = Givebutter::ImportFile.new(report.entries, config: config, details: options[:emails_only] != true)
+        import = ImportFile.new(report.entries, config: config, details: options[:emails_only] != true)
         import.write(outputs[:import])
         say "Import file written to #{outputs[:import]} (#{count(import.size, 'contact', 'contacts')})"
-        report = report.except(*Givebutter::ImportFile::OUTCOMES)
+        report = report.except(*ImportFile::OUTCOMES)
       end
       return unless outputs[:report]
 
