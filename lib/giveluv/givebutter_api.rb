@@ -6,8 +6,10 @@ module Giveluv
   # add tags, add a phone number or address, and record a gift. A Givebutter
   # export (GivebutterExport) answers `contacts` from a file.
   class GivebutterAPI
-    def self.connect(config)
-      new(::Givebutter::Client.new(api_key: config.givebutter_api_key, base_url: config.givebutter_url))
+    # `logger`, when given, sees each request the gem makes.
+    def self.connect(config, logger: nil)
+      new(::Givebutter::Client.new(api_key: config.givebutter_api_key, base_url: config.givebutter_url,
+                                   logger: logger))
     end
 
     def initialize(client)
@@ -21,21 +23,37 @@ module Giveluv
       @client.contacts.each { |record| yield Contact.from_api(record.to_h) }
     end
 
-    # Lazily enumerates every transaction in the account, as the gem's records.
-    def transactions(&)
-      return to_enum(:transactions) unless block_given?
+    # The contacts holding any of these email addresses, which Givebutter
+    # matches exactly, ignoring case, against every address on a contact.
+    def contacts_with_emails(emails)
+      @client.contacts.each(email: emails).map { |record| Contact.from_api(record.to_h) }
+    end
 
-      @client.transactions.each(&)
+    # Lazily enumerates the account's transactions, as the gem's records:
+    # every one, or with `contact`, only that contact's.
+    def transactions(contact: nil, &)
+      return to_enum(:transactions, contact: contact) unless block_given?
+
+      @client.transactions.each(**{ contacts: contact&.id }.compact, &)
     end
 
     # Records a gift as an offline transaction on the contact, under the
     # campaign with `campaign` as its code, which Givebutter insists on.
-    # The gift's id rides in the internal note, which is how a later run
-    # knows it is there already.
+    # The gift's id goes in the transaction's external id, labelled with
+    # the source, which is how a later run knows it is there already; it
+    # is in the internal note too, where people see it.
     def create_transaction(contact, gift, campaign:)
       @client.transactions.create(contact_id: contact.id.to_i, campaign_code: campaign, amount: gift.amount,
                                   method: gift.payment, transacted_at: gift.at.getutc.iso8601,
+                                  external_id: gift.id, external_label: Gifts::LABEL,
                                   internal_note: gift.internal_note)
+      nil
+    end
+
+    # Leaves a note in the contact's timeline, where people see what
+    # changed and when.
+    def add_note(contact, text)
+      @client.contacts.activities(contact.id).create(type: "note", subject: "giveluv", note: text)
       nil
     end
 

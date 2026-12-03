@@ -29,6 +29,35 @@ module Giveluv
       assert_predicate result.remaining, :empty?
     end
 
+    def test_a_note_names_what_was_applied_when_notes_are_on
+      result = resolve(conflict(unit: "Apt 4"), notes: true)
+
+      assert_equal 1, result.details[:notes_added]
+      text = "giveluv apply, 2026-12-02: Added the phone number (530) 555-0100 as the primary, keeping the old. " \
+             "Added the address 12 Main St, Apt 4, Yreka, CA, 96097 as the primary, keeping the old. From a " \
+             "reviewed conflict report; source record 1."
+
+      assert_equal [FakeGivebutter::Note.new(contact_id: "501", text: text)], givebutter.notes
+    end
+
+    def test_a_note_covers_only_the_detail_applied_and_a_refused_note_is_a_warning
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422, body: "no"), step: :note)
+
+      result = resolve(conflict(street: nil), notes: true)
+
+      assert_equal({ applied: 1, remaining: 0, blank: 0 }, result.counts)
+      assert_equal 1, result.details[:notes_rejected]
+      assert_includes @log.string, "note rejected: pat@example.com [Givebutter 501]"
+      assert_empty givebutter.notes
+    end
+
+    def test_nothing_is_noted_on_a_dry_run_or_when_nothing_was_applied
+      resolve(conflict, dry_run: true, notes: true)
+      resolve(conflict(phone: nil, givebutter_address: "changed"), notes: true)
+
+      assert_empty givebutter.notes
+    end
+
     def test_a_blank_detail_is_left_alone
       resolve(conflict(phone: nil))
 
@@ -141,9 +170,9 @@ module Giveluv
       @givebutter ||= FakeGivebutter.new([@contact])
     end
 
-    def resolve(*conflicts, dry_run: false)
-      Resolve.new(conflicts: Conflicts.new(conflicts), givebutter: givebutter, config: Config.new, dry_run: dry_run,
-                  logger: Logger.new(@log)).call
+    def resolve(*conflicts, dry_run: false, notes: false)
+      Resolve.new(conflicts: Conflicts.new(conflicts), givebutter: givebutter, config: Config.new({ "notes" => notes }),
+                  dry_run: dry_run, logger: Logger.new(@log), clock: FixedClock.new(now: Time.utc(2026, 12, 2))).call
     end
 
     def details(**given)

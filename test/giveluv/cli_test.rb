@@ -20,6 +20,8 @@ module Giveluv
       }
       @paths = Paths.new(env: @env)
       @created = []
+      @noted = []
+      stub_notes
     end
 
     def teardown
@@ -280,6 +282,20 @@ module Giveluv
 
       assert_equal 2, froms.size
       froms.each { |from| assert_in_delta started - Sync::OVERLAP, from, 120 }
+    end
+
+    def test_incremental_looks_the_people_up_by_email_and_leaves_a_note_on_each_contact_made
+      stub_apis(people: [])
+      giveluv("full")
+      WebMock.reset!
+      stub_apis(people: [adopter(7, recent: true)])
+
+      out, = giveluv("incremental")
+
+      assert_match(/Givebutter\s+0 contacts found by email$/, out)
+      assert_equal "adopter7@example.com", @contact_queries.last["email"]
+      assert_equal([[9001, "note"]], @noted.map { |id, body| [id, body["type"]] })
+      assert_includes @noted.first.last["note"], "Shelterluv incremental sync"
     end
 
     # -- review from exported files ----------------------------------------
@@ -830,9 +846,18 @@ module Giveluv
     # when asked with `type`, and only the recent ones when asked with `from`.
     # Givebutter lists `contacts` and accepts new ones and tags, recording
     # each request in @created and @tagged.
+    # Notes land on contacts after most runs; `@noted` collects them.
+    def stub_notes
+      stub_request(:post, %r{#{CONTACTS}/\d+/activities}).to_return do |request|
+        @noted << [request.uri.path[%r{contacts/(\d+)}, 1].to_i, JSON.parse(request.body)]
+        json_response({ "id" => @noted.size })
+      end
+    end
+
     def stub_apis(people:, contacts: [])
       @people_queries = []
       @tagged = []
+      stub_notes
       stub_request(:get, PEOPLE).with(query: hash_including({})).to_return do |request|
         query = URI.decode_www_form(request.uri.query.to_s).to_h
         @people_queries << query
@@ -841,8 +866,11 @@ module Giveluv
         end
         json_response({ "success" => 1, "people" => matching.map { |entry| entry[:record] }, "has_more" => false })
       end
-      stub_request(:get, CONTACTS).with(query: hash_including({}))
-                                  .to_return(json_response({ "data" => contacts, "links" => { "next" => nil } }))
+      @contact_queries = []
+      stub_request(:get, CONTACTS).with(query: hash_including({})).to_return do |request|
+        @contact_queries << URI.decode_www_form(request.uri.query.to_s).to_h
+        json_response({ "data" => contacts, "links" => { "next" => nil } })
+      end
       stub_request(:post, CONTACTS).to_return do |request|
         @created << JSON.parse(request.body)
         json_response(contact(9000 + @created.size, @created.last["primary_email"]))

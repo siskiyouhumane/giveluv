@@ -17,7 +17,11 @@ module Giveluv
     # Per detail: applied, held back because the contact changed, not usable
     # as written, or refused by Givebutter.
     DETAILS = %i[phone_applied phone_stale phone_unusable phone_rejected
-                 address_applied address_stale address_unusable address_rejected].freeze
+                 address_applied address_stale address_unusable address_rejected notes_added notes_rejected].freeze
+
+    # How each applied detail reads in the note left on the contact.
+    DONE_WORDS = { phone: "added the phone number %s as the primary, keeping the old",
+                   address: "added the address %s as the primary, keeping the old" }.freeze
 
     # The fields blanked in a held row for a detail that was applied.
     BLANKS = { phone: { phone: nil }, address: { street: nil, unit: nil, city: nil, state: nil, zip: nil } }.freeze
@@ -27,12 +31,13 @@ module Giveluv
       def rows = counts.values.sum
     end
 
-    def initialize(conflicts:, givebutter:, config:, dry_run: false, logger: Logger.new(nil))
+    def initialize(conflicts:, givebutter:, config:, dry_run: false, logger: Logger.new(nil), clock: Time)
       @conflicts = conflicts
       @givebutter = givebutter
       @config = config
       @dry_run = dry_run
       @logger = logger
+      @clock = clock
     end
 
     def call
@@ -54,9 +59,42 @@ module Giveluv
       obstacle = obstacle(conflict, contact)
       return hold(conflict, contact, {}, [obstacle]) if obstacle
 
+      notes = apply_details(conflict, contact)
+      notes.values.all?(&:nil?) ? tally(:applied, conflict) : hold(conflict, contact, notes, notes.values.compact)
+    end
+
+    # Applies the phone number and the address asked for, and notes what
+    # went on. Per detail: nil when applied or not asked for, else why not.
+    def apply_details(conflict, contact)
       names = contact.names_for_update(conflict.person)
       notes = { phone: apply_phone(conflict, contact, names), address: apply_address(conflict, contact, names) }
-      notes.values.all?(&:nil?) ? tally(:applied, conflict) : hold(conflict, contact, notes, notes.values.compact)
+      note(conflict, contact, notes.select { |kind, reason| reason.nil? && conflict.public_send(:"#{kind}?") }.keys)
+      notes
+    end
+
+    # Leaves a note in the contact's Givebutter timeline naming the details
+    # applied, when any were. A note Givebutter refuses is a warning.
+    def note(conflict, contact, applied)
+      return if @dry_run || applied.empty? || !@config.notes?
+
+      @givebutter.add_note(contact, note_text(conflict, applied))
+      @details[:notes_added] += 1
+    rescue *FATAL_API_ERRORS
+      raise
+    rescue Givebutter::APIError => e
+      @details[:notes_rejected] += 1
+      @logger.warn("note rejected: #{describe(conflict)}: #{e.message}")
+    end
+
+    def note_text(conflict, applied)
+      values = { phone: Phone.display(Phone.normalize(conflict.phone)), address: address_text(conflict) }
+      sentences = applied.map { |kind| format(DONE_WORDS.fetch(kind), values.fetch(kind)).sub(/\A[a-z]/, &:upcase) }
+      "giveluv apply, #{@clock.now.getutc.strftime('%Y-%m-%d')}: #{sentences.join('. ')}. From a reviewed " \
+        "conflict report#{"; source record #{conflict.source_id}" if conflict.source_id}."
+    end
+
+    def address_text(conflict)
+      [conflict.street, conflict.unit, conflict.city, conflict.state, conflict.zip].compact.join(", ")
     end
 
     # Why the contact can't be touched at all, or nil.

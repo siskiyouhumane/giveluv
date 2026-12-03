@@ -14,6 +14,13 @@ module Giveluv
       FileUtils.remove_entry(@dir)
     end
 
+    def test_notes_are_on_unless_switched_off
+      assert_predicate Config.new, :notes?
+      assert_predicate Config.new({ "notes" => "yes" }), :notes?
+      refute_predicate Config.new({ "notes" => false }), :notes?
+      refute_predicate Config.new({ "notes" => "false" }), :notes?
+    end
+
     def test_the_campaign_is_optional_and_trimmed
       assert_nil Config.new.campaign
       assert_nil Config.new({ "campaign" => " " }).campaign

@@ -35,7 +35,9 @@ module Giveluv
       address_present: "Addresses already there",
       address_conflict: "Addresses differing (conflict report)",
       address_near: "Addresses nearly the same (conflict report)",
-      address_rejected: "Addresses rejected"
+      address_rejected: "Addresses rejected",
+      notes_added: "Notes left on contacts",
+      notes_rejected: "Notes rejected"
     }.freeze
 
     GIFT_LABELS = {
@@ -60,7 +62,9 @@ module Giveluv
       address_applied: "Addresses set as primary (old ones kept)",
       address_stale: "Addresses changed in Givebutter since",
       address_unusable: "Addresses unusable",
-      address_rejected: "Addresses rejected"
+      address_rejected: "Addresses rejected",
+      notes_added: "Notes left on contacts",
+      notes_rejected: "Notes rejected"
     }.freeze
 
     # The names of the sources people are read from, for the summary and the report.
@@ -133,22 +137,23 @@ module Giveluv
                                      "instead of the Shelterluv API"
     def full
       sync(:full) do |config|
-        shelterluv = options[:shelterluv] ? ShelterluvExport.load(*options[:shelterluv]) : ShelterluvAPI.connect(config)
-        [shelterluv, GivebutterAPI.connect(config)]
+        shelterluv = options[:shelterluv] ? ShelterluvExport.load(*options[:shelterluv]) : shelterluv_api(config)
+        [shelterluv, givebutter_api(config)]
       end
     end
 
     desc "incremental", "Sync Shelterluv people added or adopting since the previous sync"
     long_desc <<~DESC
       Reads only the people added to Shelterluv, or who adopted, since the previous sync began, and
-      syncs them as `giveluv full` would. Run `giveluv full` once first.
+      syncs them as `giveluv full` would. Run `giveluv full` once first. The few people are looked
+      up in Givebutter by email rather than every contact being listed.
 
       This doesn't notice a record corrected in Shelterluv after it was added; an occasional
       `giveluv full` picks those up.
     DESC
     sync_options
     def incremental
-      sync(:incremental) { |config| api_clients(config) }
+      sync(:incremental, lookup: true) { |config| api_clients(config) }
     end
 
     desc "review [REPORT.csv]", "Preview a full sync from exported files instead of the APIs"
@@ -226,7 +231,7 @@ module Giveluv
       conflicts = options[:conflicts] || sibling(files.first, "-conflicts.csv")
       sync(:import, title: "Mightycause import", source: MIGHTYCAUSE, conflicts_path: conflicts,
                     gifts: options[:contributions] != false, campaign: options[:campaign]) do |config|
-        [MightycauseExport.load(*files, tags: options[:tag] || []), GivebutterAPI.connect(config)]
+        [MightycauseExport.load(*files, tags: options[:tag] || []), givebutter_api(config)]
       end
     end
 
@@ -255,7 +260,7 @@ module Giveluv
       config = load_config
       remaining_path = expand(options[:conflicts] || sibling(file, "-remaining.csv"))
       conflicts = Conflicts.read(File.expand_path(file))
-      result = Resolve.new(conflicts: conflicts, givebutter: GivebutterAPI.connect(config), config: config,
+      result = Resolve.new(conflicts: conflicts, givebutter: givebutter_api(config), config: config,
                            dry_run: options[:dry_run] == true, logger: logger).call
       summarize_apply(result, conflicts.size)
       write_remaining(result, remaining_path)
@@ -293,33 +298,43 @@ module Giveluv
     # and Givebutter sources to read from, so the API connections are only
     # made, and their keys only required, when they are going to be used.
     def sync(mode, title: "#{mode.to_s.capitalize} sync", source: SHELTERLUV, report_path: options[:report],
-             conflicts_path: options[:conflicts], gifts: true, campaign: nil, dry_run: options[:dry_run] == true)
+             conflicts_path: options[:conflicts], gifts: true, campaign: nil, lookup: false,
+             dry_run: options[:dry_run] == true)
       config = load_config
       outputs = output_paths(report: report_path, import: options[:import], conflicts: conflicts_path)
       report = outputs.except(:conflicts).empty? ? nil : Report.new(source: source)
       people, givebutter = yield config
+      settings = { gifts: gifts, campaign: campaign, origin: source, lookup: lookup, report: report,
+                   dry_run: dry_run || !report.nil? }
       result = Store.open(paths.database_file) do |store|
-        build_sync(mode, config, store, source: people, givebutter: givebutter, gifts: gifts, campaign: campaign,
-                                        report: report, dry_run: dry_run || !report.nil?).call
+        build_sync(mode, config, store, source: people, givebutter: givebutter, **settings).call
       end
       summarize(result, title, source)
       write_outputs(report, outputs, config)
       write_conflicts(result, outputs[:conflicts])
-      return if result.success?
-
-      raise Thor::Error, "#{count(result.failures.size, 'person', 'people')} failed; see the warnings above."
+      finish(result)
     rescue Giveluv::Error, *API_ERRORS => e
       raise Thor::Error, e.message
     end
 
-    def api_clients(config)
-      [ShelterluvAPI.connect(config), GivebutterAPI.connect(config)]
+    def finish(result)
+      return if result.success?
+
+      raise Thor::Error, "#{count(result.failures.size, 'person', 'people')} failed; see the warnings above."
     end
 
-    def build_sync(mode, config, store, source:, givebutter:, gifts:, campaign:, report:, dry_run:)
+    def api_clients(config)
+      [shelterluv_api(config), givebutter_api(config)]
+    end
+
+    # The API gems log each request with --verbose, and each retry always.
+    def shelterluv_api(config) = ShelterluvAPI.connect(config, logger: logger)
+    def givebutter_api(config) = GivebutterAPI.connect(config, logger: logger)
+
+    def build_sync(mode, config, store, source:, givebutter:, gifts:, campaign:, origin:, lookup:, report:, dry_run:)
       Sync.new(
         source: source, givebutter: givebutter, store: store, config: config, mode: mode, gifts: gifts,
-        campaign: campaign || config.campaign,
+        campaign: campaign || config.campaign, origin: origin, lookup: lookup,
         exclusions: Exclusions.load(paths.exclusions_file), dry_run: dry_run, report: report, logger: logger
       )
     end
@@ -423,7 +438,7 @@ module Giveluv
 
     def summarize(result, title, source)
       say headline(result, title)
-      say "  Givebutter       #{number(result.givebutter_contacts)} contacts"
+      say "  Givebutter       #{number(result.givebutter_contacts)} contacts#{' found by email' if result.lookup}"
       say format("  %-16<source>s %<people>s people%<since>s", source: source, people: number(result.people),
                                                                since: since(result))
       say ""

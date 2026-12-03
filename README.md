@@ -82,6 +82,7 @@ givebutter_api_key:
 ignore_attributes: []        # Shelterluv attributes that should not become tags
 country: US                  # sent with addresses; Shelterluv stores none
 campaign:                    # Givebutter campaign code that imported gifts are recorded under
+notes: true                  # leave a note on each contact changed, saying what and when
 ```
 
 ### Exclusions
@@ -126,7 +127,7 @@ giveluv apply Donations-conflicts.csv
 | `--report FILE` | `full`, `incremental`, `mightycause` | Like `--dry-run`, and also writes a CSV to FILE with one row per person. |
 | `--import FILE` | all | Like `--dry-run`, and also writes the contacts the sync would create to FILE for Givebutter's contact importer. The report then lists only the people left out. |
 | `--emails-only` | all | Leaves phone numbers and addresses out of the `--import` file. |
-| `--verbose` | all | Logs each person to stderr. |
+| `--verbose` | all | Logs each person, and each API request, to stderr. |
 
 The command exits non-zero if any person failed, so cron can alert on it.
 A rejected phone number, address or tag is a warning, not a failure.
@@ -264,9 +265,11 @@ note such as:
 Mightycause #24617235: North State Giving Tuesday 2026; General Fund; In memory of Zazu
 ```
 
-The tracking number at the front of the note is how giveluv knows a gift is
-already in Givebutter: before recording anything it reads the account's
-transactions, and a gift whose number it finds is left alone. So running
+The tracking number also goes on the transaction as its external id,
+labelled "Mightycause", and that is how giveluv knows a gift is already in
+Givebutter: before recording a donor's gift it reads that contact's
+transactions, and a gift whose number it finds, in the external id or (for
+gifts recorded by earlier versions) in the note, is left alone. So running
 the same export twice, or next month's export that overlaps this one, adds
 nothing twice. The review report shows each gift's amount and date and what
 would happen to it, and the summary counts gifts recorded, already there,
@@ -496,6 +499,18 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
 - **Phone numbers and addresses are only ever added.** No command removes
   either from a contact. `apply` adds the reviewed number or address as the
   primary and leaves the old ones on the contact.
+- **Every change leaves a note.** A contact giveluv creates or changes gets
+  a note in its Givebutter timeline (Activity, in the dashboard) saying
+  what was done and when, and which Shelterluv record or Mightycause
+  tracking number it came from; `giveluv apply` notes what it applied. A
+  contact giveluv looked at and left alone gets nothing. A note Givebutter
+  refuses is a warning. `notes: false` in `config.yml` switches them off.
+- **`incremental` looks people up by email.** Rather than list every
+  contact in the account, it asks Givebutter for the few people's emails,
+  fifty at a time. Givebutter matches a contact's additional emails too,
+  but not a company's point of contact, so a person whose only match is a
+  company they speak for is created as a new contact by `incremental`
+  where `full` would have tagged the company.
 - **Corrections are invisible to `incremental`.** Shelterluv's feed filters
   people by when they were added, or adopted, not by when the record changed.
   Run `giveluv full` now and then to pick up corrections.

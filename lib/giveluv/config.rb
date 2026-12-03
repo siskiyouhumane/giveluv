@@ -10,6 +10,7 @@ module Giveluv
       "country" => "US",
       "ignore_attributes" => [],
       "campaign" => nil,
+      "notes" => true,
       "shelterluv_url" => "https://new.shelterluv.com",
       "givebutter_url" => "https://api.givebutter.com"
     }.freeze
@@ -38,6 +39,10 @@ module Giveluv
       # recorded under (Campaigns in the dashboard; `giveluv mightycause
       # --campaign CODE` overrides it). Givebutter requires one.
       campaign:
+
+      # Leave a note in a contact's timeline in Givebutter saying what giveluv
+      # changed on it and when. Set false to leave the timelines alone.
+      notes: true
     YAML
 
     attr_reader :path
@@ -75,6 +80,9 @@ module Giveluv
       code = @settings["campaign"].to_s.strip
       code.empty? ? nil : code
     end
+
+    # Whether to leave a note on each contact changed. On unless switched off.
+    def notes? = ![false, "false", "no", 0].include?(@settings.fetch("notes"))
 
     # Whether a Shelterluv attribute is one the config says to leave out of
     # Givebutter. Matching ignores case.

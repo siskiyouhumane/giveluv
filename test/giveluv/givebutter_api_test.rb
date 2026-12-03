@@ -138,6 +138,52 @@ module Giveluv
                                      internal_note: "Mightycause #24617235: General Fund" }
     end
 
+    def test_looks_contacts_up_by_a_list_of_emails
+      stub_request(:get, CONTACTS).with(query: { "email" => "pat@example.com,sam@example.com", "page" => "1",
+                                                 "per_page" => "100" })
+                                  .to_return(json_response({ "data" => [record(1)], "links" => { "next" => nil } }))
+
+      contacts = @api.contacts_with_emails(["pat@example.com", "sam@example.com"])
+
+      assert_equal ["1"], contacts.map(&:id)
+      assert_instance_of Contact, contacts.first
+    end
+
+    def test_reads_one_contacts_transactions_when_asked
+      stub_request(:get, TRANSACTIONS).with(query: { "contacts" => "42", "page" => "1", "per_page" => "100" })
+                                      .to_return(json_response({ "data" => [{ "id" => "t1" }],
+                                                                 "links" => { "next" => nil } }))
+
+      assert_equal ["t1"], @api.transactions(contact: build_contact(id: "42")).map(&:id)
+    end
+
+    def test_a_gift_carries_its_id_as_a_labelled_external_id_as_well_as_in_the_note
+      stub = stub_request(:post, TRANSACTIONS).to_return(json_response({ "id" => 9 }))
+
+      @api.create_transaction(build_contact(id: "42"), Gift.new(id: "77", amount: 5.0, at: Time.utc(2026)),
+                              campaign: "C")
+
+      assert_requested stub, body: hash_including("external_id" => "77", "external_label" => "Mightycause",
+                                                  "internal_note" => "Mightycause #77")
+    end
+
+    def test_leaves_a_note_in_the_contacts_timeline
+      stub = stub_request(:post, "#{CONTACTS}/42/activities").to_return(json_response({ "id" => 5 }))
+
+      assert_nil @api.add_note(build_contact(id: "42"), "giveluv did a thing")
+      assert_requested stub, body: { type: "note", subject: "giveluv", note: "giveluv did a thing" }
+    end
+
+    def test_a_logger_sees_the_requests
+      log = StringIO.new
+      config = Config.new({ "givebutter_url" => "https://gb.example.test" }, env: { "GIVEBUTTER_API_KEY" => "k" })
+      stub_request(:get, "https://gb.example.test/v1/contacts/7").to_return(json_response(record(7)))
+
+      GivebutterAPI.connect(config, logger: Logger.new(log, level: Logger::DEBUG)).contact(7)
+
+      assert_includes log.string, "GET /v1/contacts/7 200"
+    end
+
     def test_a_missing_contact_raises_not_found
       stub_request(:get, "#{CONTACTS}/9").to_return(json_response({ "message" => "No query results" }, status: 404))
 

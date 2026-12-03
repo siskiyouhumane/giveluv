@@ -37,9 +37,13 @@ module Giveluv
       Phone = Data.define(:contact_id, :number, :names, :texting_off)
       Address = Data.define(:contact_id, :address, :names, :country)
       Transaction = Data.define(:contact_id, :gift, :campaign)
+      Note = Data.define(:contact_id, :text)
 
-      # `gifts` are the transactions created through this fake.
-      attr_reader :creations, :taggings, :phones, :addresses, :gifts, :calls, :fetched
+      # `gifts` are the transactions created through this fake; `lookups`
+      # the batches of emails asked about; `transactions_asked` the
+      # contacts whose transactions were read (nil for all of them).
+      attr_reader :creations, :taggings, :phones, :addresses, :gifts, :notes, :calls, :fetched, :lookups,
+                  :transactions_asked
 
       # `transactions` are the records Givebutter already holds, as hashes
       # with an "internal_note", answered as the gem's records.
@@ -47,6 +51,9 @@ module Giveluv
         @contacts = contacts
         @existing_transactions = transactions.map { |attributes| ::Givebutter::Transaction.new(attributes) }
         @gifts = []
+        @notes = []
+        @lookups = []
+        @transactions_asked = []
         @fetched = []
         @creations = []
         @taggings = []
@@ -67,9 +74,24 @@ module Giveluv
       def contacts = @contacts.each
       def transactions_listed? = @transactions_listed == true
 
-      def transactions
+      def contacts_with_emails(emails)
+        @lookups << emails
+        @contacts.select { |contact| contact.emails.intersect?(emails) }
+      end
+
+      # A transaction without a contact_id counts as anyone's.
+      def transactions(contact: nil)
         @transactions_listed = true
-        @existing_transactions.each
+        @transactions_asked << contact&.id
+        @existing_transactions.select do |transaction|
+          contact.nil? || transaction.contact_id.nil? || transaction.contact_id.to_s == contact.id.to_s
+        end.each
+      end
+
+      def add_note(contact, text)
+        attempt(:note, contact.emails.first)
+        @notes << Note.new(contact_id: contact.id, text: text)
+        nil
       end
 
       def create_transaction(contact, gift, campaign:)

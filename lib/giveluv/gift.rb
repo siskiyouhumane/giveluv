@@ -2,8 +2,12 @@
 
 module Giveluv
   # How gifts are written down for Givebutter: the payment methods it knows
-  # and the note that marks a transaction as one giveluv recorded.
+  # and the marks on a transaction that say giveluv recorded it and which
+  # gift it was.
   module Gifts
+    # The label on the transaction's external id, which holds the gift's id.
+    LABEL = "Mightycause"
+
     # How a gift's id is written into the transaction's internal note.
     NOTE = "Mightycause #%s"
     NOTE_PATTERN = /Mightycause #(\d+)/
@@ -25,6 +29,24 @@ module Giveluv
     # The gift id in a transaction's internal note, or nil.
     def id_in(note)
       note.to_s[NOTE_PATTERN, 1]
+    end
+
+    # The gift id a Givebutter transaction carries, or nil: in its external
+    # id under our label, which is where it goes now, or else in its
+    # internal note, which is where it went before and still goes for the
+    # people reading it.
+    def id_of(transaction)
+      external = transaction["external_id"]
+      id = external.is_a?(Hash) ? labelled_id(external) : external
+      id = id.to_s.strip
+      id.empty? ? id_in(transaction["internal_note"]) : id
+    end
+
+    # The id in an external id object, unless it is labelled as another
+    # system's.
+    def labelled_id(external)
+      label = external["label"].to_s.strip
+      external["external_id"] if label.empty? || label.casecmp?(LABEL)
     end
   end
 

@@ -43,7 +43,13 @@ module Giveluv
     # phone number doesn't change the fact that the contact was created.
     DETAILS = %i[tags_added tags_rejected emails_added phone_added phone_present phone_conflict phone_rejected
                  phone_unusable address_added address_present address_conflict address_near
-                 address_rejected].freeze
+                 address_rejected notes_added notes_rejected].freeze
+
+    # How each kind of run is named in the note left on a contact.
+    RUN_WORDS = { full: "full sync", incremental: "incremental sync", import: "import" }.freeze
+
+    # How the details added to a contact read in the note.
+    DONE_WORDS = { phone: "added a phone number", address: "added an address" }.freeze
 
     # How a person's id is labelled in the log: a Shelterluv id, or the
     # tracking number of a donation in an imported file.
@@ -82,8 +88,10 @@ module Giveluv
 
     # `conflicts` are the entries whose contact holds a different phone
     # number or address from the person's; `gifts` tallies GIFTS.
-    # `gift_total` is the sum of the gifts recorded.
-    Result = Data.define(:mode, :dry_run, :since, :givebutter_contacts, :counts, :details, :failures,
+    # `gift_total` is the sum of the gifts recorded. `lookup` says whether
+    # the contacts were looked up by email rather than listed, in which
+    # case `givebutter_contacts` counts only those found.
+    Result = Data.define(:mode, :dry_run, :since, :lookup, :givebutter_contacts, :counts, :details, :failures,
                          :conflicts, :gifts, :gift_total) do
       def success? = failures.empty?
       def people = counts.values.sum
@@ -91,14 +99,20 @@ module Giveluv
     end
 
     # `source` is the Shelterluv API, a Shelterluv export or a donor file:
-    # anything that answers `people(since:)`. With `gifts: false`, the gifts
-    # people carry are left unrecorded; otherwise they go under the campaign
-    # whose code is `campaign`, which Givebutter requires.
-    def initialize(source:, givebutter:, store:, config:, mode:, exclusions: Exclusions.new, gifts: true,
-                   campaign: config.campaign, dry_run: false, report: nil, logger: Logger.new(nil), clock: Time)
+    # anything that answers `people(since:)`; `origin` names it for the
+    # notes left on contacts. With `gifts: false`, the gifts people carry
+    # are left unrecorded; otherwise they go under the campaign whose code
+    # is `campaign`, which Givebutter requires. With `lookup`, the people's
+    # emails are looked up in Givebutter instead of every contact being
+    # listed, which suits a run with few people.
+    def initialize(source:, givebutter:, store:, config:, mode:, origin: "Shelterluv", exclusions: Exclusions.new,
+                   gifts: true, campaign: config.campaign, lookup: false, dry_run: false, report: nil,
+                   logger: Logger.new(nil), clock: Time)
       raise ArgumentError, "mode must be one of #{MODES.join(', ')}" unless MODES.include?(mode)
 
       @source = source
+      @origin = origin
+      @lookup = lookup
       @gifts = gifts
       @campaign = campaign
       @givebutter = givebutter
@@ -119,7 +133,7 @@ module Giveluv
       people = each_person.to_a
       raise ConfigError, NO_CAMPAIGN if @gifts && @campaign.nil? && people.any?(&:gift)
 
-      @directory = Directory.new(@givebutter.contacts)
+      @directory = directory_for(people)
       people.each { |person| process(person) }
       record_run unless @dry_run
       result
@@ -138,11 +152,23 @@ module Giveluv
       @gift_counts = GIFTS.to_h { |gift| [gift, 0] }
       @gift_total = 0.0
       @created = {}
+      @recorded = {}
+      @recorded_now = Set.new
+    end
+
+    # Every contact in the account, or, for a lookup, the contacts holding
+    # the people's emails, fetched a batch at a time.
+    def directory_for(people)
+      return Directory.new(@givebutter.contacts) unless @lookup
+
+      Lookup.new(@givebutter).prefetch(people.flat_map(&:emails))
     end
 
     def process(person)
+      @done = []
       outcome, changes, matched_on = outcome_for(person)
       gift = record_gift(person, outcome)
+      note(person)
       tally(person, outcome, changes, matched_on, gift)
     end
 
@@ -198,15 +224,28 @@ module Giveluv
       contact = @givebutter.create_contact(person, tags: changes.tags, emails: changes.emails) unless @dry_run
       @created[person.email] = contact
       @details[:emails_added] += changes.emails.size
+      note_creation(changes)
       add_details(changes, person, contact, texting_off: true)
       [:created, changes]
+    end
+
+    # How the new contact reads in its note: made, subscribed, tagged, and
+    # given its further emails.
+    def note_creation(changes)
+      tags = changes.tags.empty? ? "" : ", with tags #{changes.tags.join(', ')}"
+      @done << "created the contact, subscribed to email#{tags}"
+      @done << "added the email #{changes.emails.join(', ')}" unless changes.emails.empty?
     end
 
     # An existing contact has its blanks filled; nothing about its
     # subscriptions is sent.
     def update(person, contact, emails)
       changes = Changes.plan(person, contact, tags: tags_for(person), emails: emails)
-      add_detail(:tags, person) { @givebutter.add_tags(contact, changes.tags) } unless changes.tags.empty?
+      unless changes.tags.empty?
+        add_detail(:tags, person, done: "added the tags #{changes.tags.join(', ')}") do
+          @givebutter.add_tags(contact, changes.tags)
+        end
+      end
       add_details(changes, person, contact, texting_off: false)
       if changes.conflict?
         @conflicts << Entry.new(person: person, outcome: :updated, contact: contact, changes: changes)
@@ -240,7 +279,7 @@ module Giveluv
                                                                                                     change == :add
 
       case change
-      when :add then add_detail(kind, person, &)
+      when :add then add_detail(kind, person, done: DONE_WORDS.fetch(kind), &)
       when :present, :conflict, :near, :unusable then @details[:"#{kind}_#{change}"] += 1
       end
     end
@@ -250,9 +289,11 @@ module Giveluv
       @logger.warn("#{kind} rejected: #{describe(person)}: #{reason}")
     end
 
-    def add_detail(kind, person)
+    # `done` is how the change reads in the note on the contact, once made.
+    def add_detail(kind, person, done:)
       yield unless @dry_run
       @details[:"#{kind}_added"] += 1
+      @done << done
     rescue *FATAL_API_ERRORS
       raise
     rescue Givebutter::APIError => e
@@ -271,6 +312,7 @@ module Giveluv
       return gift_outcome(obstacle, person) if obstacle
 
       @givebutter.create_transaction(contact_for(person), person.gift, campaign: @campaign) unless @dry_run
+      @done << "recorded a gift of #{person.gift.amount_text} made #{gift_date(person.gift)}"
       gift_outcome(:recorded, person)
     rescue *FATAL_API_ERRORS
       raise
@@ -279,14 +321,14 @@ module Giveluv
       gift_outcome(:gift_rejected, person)
     end
 
-    # Why the gift can't be recorded, or nil when it can. A gift Givebutter
-    # holds already is added to `recorded` here, so a repeat in the file is
-    # caught too.
+    # Why the gift can't be recorded, or nil when it can: the contact holds
+    # it already, or an earlier row of the file did.
     def gift_obstacle(person, outcome)
       return :gift_refunded if person.gift.refunded?
       return :gift_unattached unless WITH_CONTACT.include?(outcome) && contact_known?(person)
 
-      :gift_present unless recorded.add?(person.gift.id)
+      id = person.gift.id
+      :gift_present if recorded_on(contact_for(person)).include?(id) || !@recorded_now.add?(id)
     end
 
     def contact_for(person)
@@ -298,20 +340,50 @@ module Giveluv
       !contact_for(person).nil? || @created.key?(person.email)
     end
 
-    # The ids of the gifts Givebutter holds already, read from its
-    # transactions the first time a gift needs recording.
-    def recorded
-      @recorded ||= @givebutter.transactions.filter_map { |transaction| Gifts.id_in(transaction.internal_note) }
-                               .to_set
+    # The ids of the gifts already on the contact, read from its own
+    # transactions the first time one of its gifts needs recording. A
+    # contact not yet made holds none.
+    def recorded_on(contact)
+      return Set.new if contact.nil?
+
+      @recorded[contact.id] ||= @givebutter.transactions(contact: contact).filter_map { |t| Gifts.id_of(t) }.to_set
+    end
+
+    # -- notes -------------------------------------------------------------
+
+    # Leaves a note in the contact's Givebutter timeline saying what this
+    # run did to it, when something was done. A note Givebutter refuses is
+    # a warning: the changes themselves are made.
+    def note(person)
+      return if @dry_run || @done.empty? || !@config.notes?
+
+      contact = contact_for(person)
+      return if contact.nil?
+
+      @givebutter.add_note(contact, note_text(person))
+      @details[:notes_added] += 1
+    rescue *FATAL_API_ERRORS
+      raise
+    rescue Givebutter::APIError => e
+      @details[:notes_rejected] += 1
+      @logger.warn("note rejected: #{describe(person)}: #{e.message}")
+    end
+
+    def note_text(person)
+      sentences = @done.map { |done| done.sub(/\A[a-z]/, &:upcase) }
+      "giveluv, #{@origin} #{RUN_WORDS.fetch(@mode)}, #{@started_at.getutc.strftime('%Y-%m-%d')}: " \
+        "#{sentences.join('. ')}. Source record: #{describe_id(person)}."
     end
 
     def gift_outcome(outcome, person)
       @gift_counts[outcome] += 1
       @gift_total += person.gift.amount if outcome == :recorded
       @logger.debug("#{GIFT_WORDS.fetch(outcome)}: #{describe(person)}: #{person.gift.amount_text} " \
-                    "on #{person.gift.at.strftime('%Y-%m-%d')}")
+                    "on #{gift_date(person.gift)}")
       outcome
     end
+
+    def gift_date(gift) = gift.at.strftime("%Y-%m-%d")
 
     def tally(person, outcome, changes = nil, matched_on = nil, gift = nil)
       @counts[outcome] += 1
@@ -328,15 +400,17 @@ module Giveluv
     end
 
     def describe(person)
-      "#{person.email || '(no usable email)'} [#{ID_LABELS.fetch(@mode)} #{person.id}]"
+      "#{person.email || '(no usable email)'} [#{describe_id(person)}]"
     end
+
+    def describe_id(person) = "#{ID_LABELS.fetch(@mode)} #{person.id}"
 
     def record_run
       @store.record_run(mode: @mode, started_at: @started_at, finished_at: @clock.now, counts: @counts)
     end
 
     def result
-      Result.new(mode: @mode, dry_run: @dry_run, since: @since, givebutter_contacts: @directory.size,
+      Result.new(mode: @mode, dry_run: @dry_run, since: @since, lookup: @lookup, givebutter_contacts: @directory.size,
                  counts: @counts.dup.freeze, details: @details.dup.freeze, failures: @failures.dup.freeze,
                  conflicts: @conflicts.dup.freeze, gifts: @gift_counts.dup.freeze, gift_total: @gift_total)
     end

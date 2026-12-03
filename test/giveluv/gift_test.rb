@@ -14,6 +14,21 @@ module Giveluv
       assert_nil Gifts.id_in(nil)
     end
 
+    def test_the_id_of_a_transaction_comes_from_its_external_id_under_our_label_or_else_its_note
+      labelled = ::Givebutter::Transaction.new("external_id" => { "label" => "Mightycause", "external_id" => "7" },
+                                               "internal_note" => "Mightycause #8")
+      unlabelled = ::Givebutter::Transaction.new("external_id" => { "external_id" => "7" })
+      foreign = ::Givebutter::Transaction.new("external_id" => { "label" => "Bloomerang", "external_id" => "7" },
+                                              "internal_note" => "Mightycause #8")
+      bare = ::Givebutter::Transaction.new("external_id" => "9")
+
+      assert_equal "7", Gifts.id_of(labelled)
+      assert_equal "7", Gifts.id_of(unlabelled)
+      assert_equal "8", Gifts.id_of(foreign)
+      assert_equal "9", Gifts.id_of(bare)
+      assert_nil Gifts.id_of(::Givebutter::Transaction.new("external_id" => nil, "internal_note" => "Gala"))
+    end
+
     def test_payment_methods_map_to_givebutters
       assert_equal(%w[card ach check cash other other], ["Credit Card", "Bank Account", "Check", "cash",
                                                          "Donor Advised Fund", nil].map { |m| Gifts.payment_for(m) })

@@ -13,7 +13,8 @@ module Giveluv
     def setup
       @shelterluv = FakeShelterluv.new
       @store = Store.new(":memory:")
-      @config = Config.new
+      # Notes have their own tests; elsewhere they would clutter the calls counted.
+      @config = Config.new({ "notes" => false })
     end
 
     def teardown
@@ -606,6 +607,115 @@ module Giveluv
 
       assert_equal :import, @store.last_run.mode
       assert_equal LAST_MONTH, @store.last_sync_started_at
+    end
+
+    # -- looking contacts up by email ------------------------------------------
+
+    def test_a_lookup_sync_asks_givebutter_for_the_peoples_emails_instead_of_listing_every_contact
+      pat = build_contact(id: "501", emails: ["pat@example.com"], tags: ["Foster"])
+      givebutter([pat, build_contact(id: "502", emails: ["other@example.com"])])
+      person("pat@example.com", added_at: LAST_MONTH, emails: ["pat@example.com", "pat@work.test"])
+      person("sam@example.com", added_at: LAST_MONTH)
+
+      result = sync(lookup: true)
+
+      assert_equal [["pat@example.com", "pat@work.test", "sam@example.com"]], givebutter.lookups
+      assert_equal({ created: 1, existing: 1 }, result.counts.select { |_, n| n.positive? })
+      assert_equal 1, result.givebutter_contacts
+      assert result.lookup
+      refute sync.lookup
+    end
+
+    # -- notes on contacts -----------------------------------------------------
+
+    def test_a_created_contact_gets_a_note_saying_what_was_done
+      @config = Config.new
+      person("pat@example.com", added_at: LAST_MONTH, attributes: %w[Foster Volunteer], phone: "+15305550100",
+                                emails: ["pat@example.com", "pat@work.test"], address: build_address)
+
+      result = sync
+
+      text = "giveluv, Shelterluv full sync, 2026-11-12: Created the contact, subscribed to email, with tags Foster, " \
+             "Volunteer. Added the email pat@work.test. Added a phone number. Added an address. " \
+             "Source record: Shelterluv 1."
+
+      assert_equal [FakeGivebutter::Note.new(contact_id: "9001", text: text)], givebutter.notes
+      assert_equal 1, result.details[:notes_added]
+    end
+
+    def test_an_updated_contact_gets_a_note_and_an_untouched_one_does_not
+      @config = Config.new
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"], phones: ["+15305550199"]),
+                  build_contact(id: "502", emails: ["sam@example.com"], tags: ["Foster"])])
+      person("pat@example.com", added_at: LAST_MONTH, attributes: ["Foster"], phone: "+15305550100",
+                                address: build_address)
+      person("sam@example.com", added_at: LAST_MONTH, attributes: ["Foster"])
+
+      sync(mode: :incremental).then { last_run_at(LAST_MONTH) }
+    rescue NoPreviousSyncError
+      last_run_at(LAST_MONTH)
+      sync(mode: :incremental)
+
+      assert_equal ["501"], givebutter.notes.map(&:contact_id)
+      assert_equal "giveluv, Shelterluv incremental sync, 2026-11-12: Added the tags Foster. Added an address. " \
+                   "Source record: Shelterluv 1.", givebutter.notes.first.text
+    end
+
+    def test_an_import_note_names_the_gift_and_the_tracking_number
+      @config = Config.new
+      person("pat@example.com", added_at: LAST_MONTH, gift: gift("24617235"))
+
+      sync(mode: :import, origin: "Mightycause")
+
+      assert_equal "giveluv, Mightycause import, 2026-11-12: Created the contact, subscribed to email. Recorded a " \
+                   "gift of $25.00 made 2026-12-01. Source record: tracking # 1.", givebutter.notes.first.text
+    end
+
+    def test_a_rejected_note_is_a_warning_and_the_contact_still_counts
+      @config = Config.new
+      log = StringIO.new
+      givebutter.fail_for("pat@example.com", Givebutter::ValidationError.new(status: 422, body: "no"), step: :note)
+      person("pat@example.com", added_at: LAST_MONTH)
+      person("sam@example.com", added_at: LAST_MONTH)
+
+      result = sync(logger: Logger.new(log))
+
+      assert_equal({ created: 2 }, result.counts.select { |_, n| n.positive? })
+      assert_equal 1, result.details[:notes_rejected]
+      assert_equal 1, result.details[:notes_added]
+      assert_includes log.string, "note rejected: pat@example.com [Shelterluv 1]"
+    end
+
+    def test_nothing_is_noted_on_a_dry_run_or_when_notes_are_switched_off
+      @config = Config.new
+      person("kim@example.com", added_at: LAST_MONTH)
+
+      assert_equal 0, sync(dry_run: true).details[:notes_added]
+      assert_empty givebutter.notes
+      @givebutter = nil
+      @config = Config.new({ "notes" => false })
+
+      assert_equal 0, sync.details[:notes_added]
+      assert_empty givebutter.notes
+    end
+
+    # -- gifts already recorded -------------------------------------------------
+
+    def test_gifts_already_on_the_contact_are_found_by_external_id_or_note_and_only_that_contacts_transactions_are_read
+      @givebutter = FakeGivebutter.new(
+        [build_contact(id: "501", emails: ["pat@example.com"])],
+        transactions: [{ "contact_id" => 501, "external_id" => { "label" => "Mightycause", "external_id" => "1" } },
+                       { "contact_id" => 501, "internal_note" => "Mightycause #2: Old style" },
+                       { "contact_id" => 777, "external_id" => { "label" => "Mightycause", "external_id" => "3" } },
+                       { "contact_id" => 501, "external_id" => { "label" => "Other system", "external_id" => "4" } }]
+      )
+      %w[1 2 3 4].each { |id| person("pat@example.com", added_at: LAST_MONTH, gift: gift(id)) }
+
+      result = sync(mode: :import)
+
+      assert_equal gifts(recorded: 2, gift_present: 2), result.gifts
+      assert_equal(%w[3 4], givebutter.gifts.map { |t| t.gift.id })
+      assert_equal ["501"], givebutter.transactions_asked.uniq
     end
 
     # -- gifts ---------------------------------------------------------------

@@ -6,8 +6,10 @@ module Giveluv
   # Shelterluv export (ShelterluvExport) answers the same questions from a
   # file.
   class ShelterluvAPI
-    def self.connect(config)
-      new(::Shelterluv::Client.new(api_key: config.shelterluv_api_key, base_url: config.shelterluv_url))
+    # `logger`, when given, sees each request the gem makes.
+    def self.connect(config, logger: nil)
+      new(::Shelterluv::Client.new(api_key: config.shelterluv_api_key, base_url: config.shelterluv_url,
+                                   logger: logger))
     end
 
     def initialize(client)
