@@ -477,15 +477,6 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
 
 ## Things to know
 
-- **Check the first real run in Givebutter.** Some behaviours come from
-  Givebutter's API reference but aren't spelled out there, and the test suite
-  can only stub them:
-  - `email_subscription: true` on create subscribes the contact;
-  - `sms_opt_in` on update switches text messages off and nothing else.
-
-  Run `giveluv full --report`, then a real sync, and look at one created
-  contact and one contact that was given a missing phone number or address
-  before scheduling it.
 - **Texting is always off for new contacts.** People gave a phone number for
   the adoption, and consent rules for text messages are stricter than for
   email. Turn it on per contact in Givebutter once someone opts in. An
