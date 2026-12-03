@@ -284,7 +284,11 @@ are taken as US Pacific time, which is how Mightycause stamps them.
 **Check the first real import's gifts in Givebutter.** Givebutter's API
 documents the transaction fields without describing them, so look at one
 recorded gift: its amount, date, payment method and note, and whether the
-contact's giving total includes it.
+contact's giving total includes it. A recorded gift can't be changed or
+removed afterwards through the API: Givebutter lets the API update only
+transactions entered as offline payments in the dashboard, and the ones
+giveluv records don't count as those, so a mistaken gift must be fixed in
+the dashboard.
 
 ### Settling conflicts
 
