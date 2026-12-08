@@ -67,6 +67,12 @@ module Giveluv
 
       text.downcase.gsub(/\b[[:lower:]]/, &:upcase)
     end
+
+    # The letters and digits of a name, lowercased, for telling whether two
+    # spellings are one name: "Mary-Ann Smith" and "mary ann smith" are.
+    def squash(value)
+      value.to_s.downcase.gsub(/[^[:alnum:]]/, "")
+    end
   end
 
   # A person record from Shelterluv, reduced to what the sync needs.
@@ -77,9 +83,10 @@ module Giveluv
   # actually has, for showing to a human. `attributes` are the names of
   # the person's Shelterluv attributes, which become Givebutter tags.
   # `gift` is the donation a row of a donor file records, a Giveluv::Gift;
-  # Shelterluv people have none.
+  # Shelterluv people have none. `anonymous` marks a gift whose donor chose
+  # not to be named; such a row is never loaded.
   Person = Data.define(:id, :first_name, :last_name, :emails, :raw_email, :phone, :raw_phone, :address,
-                       :attributes, :gift) do
+                       :attributes, :gift, :anonymous) do
     # Shelterluv's "Internal-ID" is the stable key. "ID" is the number shown
     # on the person's profile, used here only if the internal one is absent.
     def self.from_api(attributes)
@@ -118,14 +125,19 @@ module Giveluv
 
     # By hand, a single `email` is enough; `emails` lists more than one.
     def initialize(id:, first_name:, last_name:, email: nil, emails: nil, raw_email: nil, phone: nil,
-                   raw_phone: phone, address: nil, attributes: [], gift: nil)
+                   raw_phone: phone, address: nil, attributes: [], gift: nil, anonymous: false)
       emails ||= [email].compact
       super(id: id, first_name: first_name, last_name: last_name, emails: emails,
             raw_email: raw_email || emails.first, phone: phone, raw_phone: raw_phone, address: address,
-            attributes: attributes, gift: gift)
+            attributes: attributes, gift: gift, anonymous: anonymous)
     end
 
     def email = emails.first
+    def anonymous? = anonymous
+
+    # What tells this person from the others in a run: the email, or, for
+    # someone without one, the name.
+    def key = email || "name:#{Name.squash(name)}"
     def secondary_emails = emails.drop(1)
 
     def name

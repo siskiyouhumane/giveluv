@@ -22,6 +22,13 @@ module Giveluv
   # address from the person's is listed in the result's `conflicts`, for a
   # person to settle.
   #
+  # A person with no email is still loaded when they carry a gift, so the
+  # gift has a contact to go on: a check comes with a name and perhaps an
+  # address, seldom an email. Such a person is matched by name to a
+  # contact that shares their phone number or address, or that has no
+  # email either; see Directory. Shelterluv people carry no gifts, so a
+  # sync never creates a contact without an email.
+  #
   # A person carrying a gift, as every row of a donor file does, has it
   # recorded as a transaction on their contact, new or matched, unless
   # Givebutter holds a transaction with the gift's id already. Gifts land in
@@ -29,7 +36,7 @@ module Giveluv
   class Sync
     MODES = %i[full incremental import].freeze
 
-    OUTCOMES = %i[created updated existing excluded invalid_email duplicate no_name failed].freeze
+    OUTCOMES = %i[created updated existing excluded invalid_email anonymous duplicate no_name failed].freeze
 
     # Incremental syncs reach back this far past the last run, so a record
     # written while that run was in flight isn't missed.
@@ -166,10 +173,10 @@ module Giveluv
 
     def process(person)
       @done = []
-      outcome, changes, matched_on = outcome_for(person)
+      outcome, changes, matched_on, contact = outcome_for(person)
       gift = record_gift(person, outcome)
       note(person)
-      tally(person, outcome, changes, matched_on, gift)
+      tally(person, outcome, changes: changes, matched_on: matched_on, gift: gift, contact: contact)
     end
 
     def watermark
@@ -195,10 +202,8 @@ module Giveluv
     end
 
     def outcome_for(person)
-      return [:invalid_email] if person.email.nil?
-      return [:excluded] if person.emails.any? { |email| @exclusions.include?(email) }
-      return [:no_name] unless person.named?
-      return [:duplicate] if @seen.include?(person.email)
+      skipped = skip_reason(person)
+      return [skipped] if skipped
 
       apply(person)
     rescue *FATAL_API_ERRORS
@@ -208,32 +213,52 @@ module Giveluv
       [:failed]
     end
 
+    # Why the person is left alone without Givebutter being asked, or nil.
+    def skip_reason(person)
+      return :anonymous if person.anonymous?
+      return :invalid_email if person.email.nil? && !loadable_without_email?(person)
+      return :excluded if excluded?(person)
+      return :no_name unless person.named?
+
+      :duplicate if @seen.include?(person.key)
+    end
+
+    def excluded?(person) = person.emails.any? { |email| @exclusions.include?(email) }
+
+    # A person with no email at all is loaded when they carry a gift. One
+    # whose email can't be read is not: the file can be corrected.
+    def loadable_without_email?(person)
+      person.raw_email.nil? && !person.gift.nil?
+    end
+
     # The person's emails that neither Givebutter nor an earlier person in
     # this run has are the ones a contact can take without colliding with
     # another contact.
     def apply(person)
       contact, matched_on = @directory.match(person)
       fresh = person.emails.reject { |email| @seen.include?(email) || @directory.include?(email) }
-      @seen.merge(person.emails)
+      @seen.merge([*person.emails, person.key])
       outcome, changes = contact.nil? ? create(person, fresh - [person.email]) : update(person, contact, fresh)
-      [outcome, changes, matched_on]
+      [outcome, changes, matched_on, contact]
     end
 
     def create(person, emails)
       changes = Changes.plan(person, nil, tags: tags_for(person), emails: emails)
       contact = @givebutter.create_contact(person, tags: changes.tags, emails: changes.emails) unless @dry_run
-      @created[person.email] = contact
+      @created[person.key] = contact
       @details[:emails_added] += changes.emails.size
-      note_creation(changes)
+      note_creation(changes, person)
       add_details(changes, person, contact, texting_off: true)
       [:created, changes]
     end
 
-    # How the new contact reads in its note: made, subscribed, tagged, and
-    # given its further emails.
-    def note_creation(changes)
+    # How the new contact reads in its note: made, subscribed (or, for a
+    # person without an email, without one), tagged, and given its further
+    # emails.
+    def note_creation(changes, person)
       tags = changes.tags.empty? ? "" : ", with tags #{changes.tags.join(', ')}"
-      @done << "created the contact, subscribed to email#{tags}"
+      how = person.email ? "subscribed to email" : "without an email address"
+      @done << "created the contact, #{how}#{tags}"
       @done << "added the email #{changes.emails.join(', ')}" unless changes.emails.empty?
     end
 
@@ -332,12 +357,12 @@ module Giveluv
     end
 
     def contact_for(person)
-      @directory.match(person)&.first || @created[person.email]
+      @directory.match(person)&.first || @created[person.key]
     end
 
     # Whether the person has a contact, or will have once a dry run is real.
     def contact_known?(person)
-      !contact_for(person).nil? || @created.key?(person.email)
+      !contact_for(person).nil? || @created.key?(person.key)
     end
 
     # The ids of the gifts already on the contact, read from its own
@@ -385,12 +410,14 @@ module Giveluv
 
     def gift_date(gift) = gift.at.strftime("%Y-%m-%d")
 
-    def tally(person, outcome, changes = nil, matched_on = nil, gift = nil)
+    # `contact` and `matched_on` come from `apply`; a skipped person's are
+    # looked up here, so the report can show the contact their email found.
+    def tally(person, outcome, changes: nil, matched_on: nil, gift: nil, contact: nil)
       @counts[outcome] += 1
       if @report
-        contact, matched_on = @directory.match(person) if matched_on.nil? && !person.email.nil?
-        @report << Entry.new(person: person, outcome: outcome, contact: contact || @directory[matched_on],
-                             matched_on: matched_on, changes: changes, gift: gift)
+        contact, matched_on = @directory.match(person) if contact.nil? && matchable?(person)
+        @report << Entry.new(person: person, outcome: outcome, contact: contact, matched_on: matched_on,
+                             changes: changes, gift: gift)
       end
       if outcome == :failed
         @logger.warn("failed: #{describe(person)}: #{@failures.last.error.message}")
@@ -399,8 +426,11 @@ module Giveluv
       end
     end
 
+    def matchable?(person) = !person.email.nil? || loadable_without_email?(person)
+
     def describe(person)
-      "#{person.email || '(no usable email)'} [#{describe_id(person)}]"
+      who = person.email || person.raw_email || (person.named? ? person.name : "(no email)")
+      "#{who} [#{describe_id(person)}]"
     end
 
     def describe_id(person) = "#{ID_LABELS.fetch(@mode)} #{person.id}"

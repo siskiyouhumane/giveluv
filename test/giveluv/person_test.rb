@@ -153,6 +153,17 @@ module Giveluv
       assert_equal "", Person.from_api("Lastname" => "  ").last_name
     end
 
+    def test_key_is_the_email_or_else_the_name
+      assert_equal "pat@example.com", build_person.key
+      assert_equal "name:patadopter", build_person(email: nil).key
+      assert_equal build_person(email: nil).key, build_person(email: nil, first_name: "PAT", last_name: "Adopter").key
+    end
+
+    def test_anonymous_is_off_unless_said
+      refute_predicate build_person, :anonymous?
+      assert_predicate build_person(anonymous: true), :anonymous?
+    end
+
     def test_named
       assert_predicate build_person, :named?
       assert_predicate build_person(first_name: "", last_name: "Cher"), :named?

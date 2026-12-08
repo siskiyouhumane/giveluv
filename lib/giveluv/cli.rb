@@ -13,6 +13,7 @@ module Giveluv
       existing: "Already complete",
       excluded: "Excluded",
       invalid_email: "No usable email",
+      anonymous: "Anonymous donor",
       duplicate: "Duplicate email",
       no_name: "No name",
       failed: "Failed"
@@ -207,9 +208,13 @@ module Giveluv
       Each gift is then recorded as a transaction on the donor's contact, under the Givebutter campaign
       named by --campaign or the config file, with its amount, date, payment method, and a note
       carrying the Mightycause tracking number, the event, the designation and any dedication. A gift whose tracking number Givebutter already holds is left alone, so the
-      same export can be run again. Gifts from anonymous donors, or from rows without an email, have
-      no contact to go on and are listed in the report instead; refunded gifts are not recorded.
-      --no-contributions loads the donors only.
+      same export can be run again. Anonymous gifts have no donor to go on and are listed in the
+      report instead; refunded gifts are not recorded. --no-contributions loads the donors only.
+
+      A donor with a name but no email, as a check brings, is loaded all the same so the gift has
+      a contact: matched by name to a contact that shares their phone number or address, or that
+      has no email either, and otherwise created without one. The report's Matched on column says
+      which.
 
       A donor who gave more than once is loaded once, from their first row, and every gift is
       recorded.

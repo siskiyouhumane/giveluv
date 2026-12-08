@@ -44,13 +44,24 @@ module Giveluv
       assert_nil person.address
     end
 
-    def test_an_anonymous_gift_has_no_usable_email
+    def test_an_anonymous_gift_is_marked_and_has_no_usable_email
       person = export([["2", "Online", "Anonymous", "Anonymous", "Anonymous", "Mt Shasta", "CA", "96067", "USA",
                         "Anonymous", "$ 500.00", "Anonymous"]]).people.first
 
+      assert_predicate person, :anonymous?
       assert_nil person.email
       assert_equal "Anonymous", person.raw_email
       assert_nil person.phone
+    end
+
+    def test_a_donor_without_an_email_is_not_anonymous
+      person = export([["3", "Offline", "Chris", "Check", "3 Pine St", "Yreka", "CA", "96097", "USA", "", "$ 100.00",
+                        ""]]).people.first
+
+      refute_predicate person, :anonymous?
+      assert_nil person.email
+      assert_nil person.raw_email
+      assert_equal "name:chrischeck", person.key
     end
 
     def test_a_zip_code_that_lost_its_leading_zero_is_restored

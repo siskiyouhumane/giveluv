@@ -30,6 +30,12 @@ module Giveluv
                     "12 Main St", "Apt 4", "yes", "Yreka", "CA", "96097", "US", "Foster"], row
     end
 
+    def test_a_contact_without_an_email_has_no_subscription_status
+      row = rows(import_file([entry(build_person(email: nil), :created)])).last
+
+      assert_equal ["Pat", "Adopter", nil, nil], row.first(4)
+    end
+
     def test_the_configured_country_is_used_and_tags_are_blank_without_attributes
       @config = Config.new({ "country" => "CA" })
       person = build_person(address: build_address)

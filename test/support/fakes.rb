@@ -111,7 +111,7 @@ module Giveluv
         attempt(:create, person.email)
         @creations << Creation.new(person: person, tags: tags, emails: emails)
         Contact.new(id: (@next_id += 1).to_s, first_name: person.first_name, last_name: person.last_name,
-                    emails: [person.email, *emails], tags: tags, subscribed: true)
+                    emails: [person.email, *emails].compact, tags: tags, subscribed: true)
       end
 
       def add_tags(contact, tags)

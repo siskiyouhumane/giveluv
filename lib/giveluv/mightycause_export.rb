@@ -11,8 +11,9 @@ module Giveluv
   # person when the file has Amount and Date columns. A donor who gave
   # more than once appears once per gift; the sync takes the first row for
   # an email as the person and records every row's gift. Anonymous gifts
-  # have "Anonymous" for a name and an email, so they are reported as
-  # having no usable email and never loaded.
+  # have "Anonymous" for a name and an email; they are marked as such and
+  # never loaded. A donor with a name but no email, as a check brings, is
+  # loaded all the same so the gift has a contact to go on.
   #
   # Mightycause names its phone column after the custom field that asked
   # for it ("Primary Phone Number (ID9681)"), so the column is found by the
@@ -20,6 +21,7 @@ module Giveluv
   class MightycauseExport
     GIFT_COLUMNS = %w[Amount Date].freeze
     PHONE_COLUMN = "primary phone number"
+    ANONYMOUS = "Anonymous"
     COLUMNS = Columns.new("Mightycause donations export",
                           required: ["Tracking #", "Donor First Name", "Donor Last Name", "Email"],
                           optional: ["Amount", "Date", "Time (Pacific)", "Payment Method", "Refund", "Address", "City",
@@ -58,7 +60,14 @@ module Giveluv
 
     def person(row, phone_column, gifts)
       person = Person.from_api(fields(row, phone_column))
+      person = person.with(anonymous: true) if anonymous?(row)
       gifts ? person.with(gift: gift(row, person.id)) : person
+    end
+
+    # Mightycause writes "Anonymous" for the name and the email of a donor
+    # who chose not to be named.
+    def anonymous?(row)
+      ["Donor First Name", "Donor Last Name", "Email"].any? { |column| text(row[column]).casecmp?(ANONYMOUS) }
     end
 
     def fields(row, phone_column)

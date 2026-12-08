@@ -766,7 +766,7 @@ module Giveluv
     end
 
     def test_a_gift_from_someone_without_a_contact_or_refunded_is_not_recorded
-      person(nil, added_at: LAST_MONTH, gift: gift("1"))
+      person(nil, added_at: LAST_MONTH, raw_email: "pat at example", gift: gift("1"))
       person("pat@example.com", added_at: LAST_MONTH, gift: gift("2", refund: "$ 25.00"))
       givebutter.fail_for("sam@example.com", Givebutter::ValidationError.new(status: 422, body: "No name"))
       person("sam@example.com", added_at: LAST_MONTH, gift: gift("3"))
@@ -777,6 +777,105 @@ module Giveluv
       assert_equal gifts(gift_unattached: 2, gift_refunded: 1), result.gifts
       assert_empty givebutter.gifts
       assert_equal %i[gift_unattached gift_refunded gift_unattached], entries.map(&:gift)
+    end
+
+    # -- donors without an email -------------------------------------------
+
+    def test_a_donor_with_no_email_is_created_by_name_so_their_gift_can_be_recorded
+      donor = person(nil, added_at: LAST_MONTH, gift: gift("1"), address: build_address)
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:created]
+      assert_equal [donor], givebutter.creations.map(&:person)
+      assert_equal(["12 Main St"], givebutter.addresses.map { |added| added.address.street })
+      assert_equal gifts(recorded: 1), result.gifts
+      assert_equal %w[9001], givebutter.gifts.map(&:contact_id)
+    end
+
+    def test_a_person_whose_email_cannot_be_read_is_skipped_even_with_a_gift
+      person(nil, added_at: LAST_MONTH, raw_email: "pat at example", gift: gift("1"))
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:invalid_email]
+      assert_equal gifts(gift_unattached: 1), result.gifts
+      assert_empty givebutter.creations
+    end
+
+    def test_a_shelterluv_person_without_an_email_is_still_skipped
+      adopter(nil, adopted_at: LAST_MONTH, address: build_address, phone: "+15305550100")
+
+      result = sync
+
+      assert_equal 1, result.counts[:invalid_email]
+      assert_empty givebutter.creations
+    end
+
+    def test_a_donor_with_no_email_is_matched_by_name_and_address_and_the_gift_goes_on_that_contact
+      existing = build_contact(id: "77", emails: ["pat@example.com"], addresses: [build_givebutter_address])
+      givebutter([existing])
+      person(nil, added_at: LAST_MONTH, gift: gift("1"), address: build_address, attributes: ["GT2026"])
+      entries = []
+
+      result = sync(mode: :import, report: entries)
+
+      assert_equal 1, result.counts[:updated]
+      assert_empty givebutter.creations
+      assert_equal [FakeGivebutter::Tagging.new(contact_id: "77", tags: ["GT2026"])], givebutter.taggings
+      assert_equal %w[77], givebutter.gifts.map(&:contact_id)
+      assert_equal([[existing, :name_and_address]], entries.map { |entry| [entry.contact, entry.matched_on] })
+    end
+
+    def test_a_donor_with_no_email_is_not_matched_by_name_alone_to_a_contact_that_has_one
+      givebutter([build_contact(id: "77", emails: ["pat@example.com"])])
+      person(nil, added_at: LAST_MONTH, gift: gift("1"))
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:created]
+      assert_equal %w[9001], givebutter.gifts.map(&:contact_id)
+    end
+
+    def test_a_donor_with_no_email_is_matched_by_name_to_a_contact_without_one
+      givebutter([build_contact(id: "77", emails: [])])
+      person(nil, added_at: LAST_MONTH, gift: gift("1"))
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:existing]
+      assert_equal %w[77], givebutter.gifts.map(&:contact_id)
+    end
+
+    def test_two_rows_of_one_donor_without_an_email_make_one_contact_carrying_both_gifts
+      person(nil, added_at: LAST_MONTH, gift: gift("1"))
+      person(nil, added_at: LAST_MONTH, gift: gift("2"))
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:created]
+      assert_equal 1, result.counts[:duplicate]
+      assert_equal %w[9001 9001], givebutter.gifts.map(&:contact_id)
+    end
+
+    def test_a_contact_created_without_an_email_is_noted_as_such
+      @config = Config.new
+      person(nil, added_at: LAST_MONTH, gift: gift("1"))
+
+      sync(mode: :import)
+
+      assert_includes givebutter.notes.first.text, "Created the contact, without an email address."
+    end
+
+    def test_an_anonymous_gift_is_skipped_and_not_recorded
+      person(nil, added_at: LAST_MONTH, first_name: "Anonymous", last_name: "Anonymous", raw_email: "Anonymous",
+                  anonymous: true, gift: gift("1"))
+
+      result = sync(mode: :import)
+
+      assert_equal 1, result.counts[:anonymous]
+      assert_equal gifts(gift_unattached: 1), result.gifts
+      assert_empty givebutter.creations
     end
 
     def test_a_rejected_gift_is_a_warning_and_the_person_still_counts_as_created
@@ -923,8 +1022,8 @@ module Giveluv
 
       assert_equal 8, result.people
       assert_equal Sync::OUTCOMES, result.counts.keys
-      assert_equal({ created: 2, updated: 1, existing: 1, excluded: 1, invalid_email: 1, duplicate: 1, no_name: 1,
-                     failed: 0 }, result.counts)
+      assert_equal({ created: 2, updated: 1, existing: 1, excluded: 1, invalid_email: 1, anonymous: 0, duplicate: 1,
+                     no_name: 1, failed: 0 }, result.counts)
       assert_equal 2, result.givebutter_contacts
       assert_predicate result, :success?
     end

@@ -235,11 +235,31 @@ before the options, and repeat `--tag` for more than one tag.
 
 Each row of the file is one gift. A donor who gave twice is loaded from
 their first row and the second is reported as a duplicate. Anonymous gifts
-have "Anonymous" for a name and email and are reported as having no usable
-email, as are offline gifts entered without one; none of those is loaded.
-Rows that aren't people (a donation jar, a prize) have no email either and
-are skipped the same way; one that carries an organization's email will be
-created as a contact unless the address is put on the exclusion list first.
+have "Anonymous" for a name and email; they are reported as anonymous and
+never loaded. Rows that aren't people (a donation jar, a prize) are loaded
+like anyone else when they carry a name, so delete them from the file
+first, or put their email, when they have one, on the exclusion list.
+
+### Donors without an email
+
+A check entered by hand usually comes with a name and perhaps an address,
+seldom an email. Such a donor is loaded all the same, so the gift has a
+contact to go on. With no email to dedupe on, giveluv matches them by name
+to a contact that also has their phone number or their address, or else to
+a contact that has no email of its own (as one made from an earlier such
+row has) and no phone number or address that contradicts the row's. A
+contact that has an email is never claimed by name alone: a gift recorded
+on the wrong namesake can't be taken back through the API, while a
+duplicate contact can be merged in the dashboard. When nothing matches, a
+contact is created with the name, tags, phone number and address, and no
+email; it isn't subscribed to anything, having nothing to subscribe.
+
+The report's **Matched on** column says what a match rested on (`Name and
+phone`, `Name and address`, or `Name; the contact has no email`), and a
+contact created this way has the reason `Not in Givebutter yet; new contact
+without an email`. Run with `--report` first and look at those rows. A
+Shelterluv person without an email is still skipped: they carry no gift,
+and there would be nothing to reach them by.
 
 The file needs **Tracking #**, **Donor First Name**, **Donor Last Name** and
 **Email** columns. **Address**, **City**, **State**, **Zip** and the
@@ -382,7 +402,7 @@ person, in the order Shelterluv returned them (most recently added first):
 | Shelterluv ID | The person's internal ID (**Mightycause ID**, the donation's tracking number, on an import) |
 | Givebutter ID, Givebutter name | The contact the email matched, when there is one. A different name here means the email is shared, or the contact is a company. |
 | Givebutter phone, Givebutter address | What the matched contact holds now, so a difference can be judged |
-| Matched on | `Primary email` or `Secondary email`: which of the person's emails found the contact. Secondary matches deserve a second look. |
+| Matched on | `Primary email` or `Secondary email`: which of the person's emails found the contact; for a donor without an email, `Name and phone`, `Name and address` or `Name; the contact has no email`. Secondary and name matches deserve a second look. |
 
 On a `Skip` row the change columns are blank: the phone and address are there
 to identify the person, not as a pending change. Values beginning with `=`,
@@ -400,7 +420,8 @@ Every person read from Shelterluv ends up in exactly one row of the summary:
 | Updated | An email matched a contact; tags were added, or a missing phone number or address filled in |
 | Already complete | Email matched a contact that already had everything; nothing was sent |
 | Excluded | Email is on the exclusion list |
-| No usable email | Blank or malformed address in Shelterluv |
+| No usable email | Blank or malformed email address in Shelterluv, or a malformed one in a donor file (a blank one is loaded by name) |
+| Anonymous donor | A gift given anonymously; nothing to load |
 | Duplicate email | Same address as an earlier person in this run |
 | No name | Neither a first nor a last name in Shelterluv; Givebutter requires one |
 | Failed | Givebutter rejected the contact; see the warning for why |
@@ -415,6 +436,8 @@ contacts alike.
 1. The contact is created subscribed, with the person's name, primary email
    and secondary email, tagged with the person's attributes. A secondary email that another contact, or an earlier person
    in the run, already has is left off, so Givebutter can't merge the two.
+   A donor without an email is created with the name and tags alone, and
+   isn't subscribed, having nothing to subscribe.
    Givebutter dedupes new contacts against phone
    numbers as well as emails, so the phone is deliberately left out of this
    request: two people who share a phone must not be merged into one.
@@ -489,8 +512,9 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
   existing contact's text-message setting is never touched.
 - **Everyone new is subscribed.** Every person created from Shelterluv is
   subscribed to email, whether they adopted, fostered, volunteered or
-  surrendered an animal. Unsubscribing in Givebutter sticks: giveluv never
-  touches an existing contact's subscriptions.
+  surrendered an animal. (A donor loaded without an email has nothing to
+  subscribe.) Unsubscribing in Givebutter sticks: giveluv never touches an
+  existing contact's subscriptions.
 - **Givebutter wins.** A contact with a phone number or address keeps it;
   the source's is not added alongside, even when it differs. Only
   `giveluv apply`, fed a conflict report a person has gone through, changes

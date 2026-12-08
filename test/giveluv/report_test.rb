@@ -36,6 +36,7 @@ module Giveluv
         ["Skip", "Already in Givebutter with nothing to add"],
         ["Skip", "On the exclusion list"],
         ["Skip", "No usable email address"],
+        ["Skip", "Anonymous donor; nothing to load"],
         ["Skip", "Same email as an earlier person in this list"],
         ["Skip", "No name in Shelterluv"],
         ["Failed", "Givebutter rejected the contact"]
@@ -123,6 +124,20 @@ module Giveluv
                      row.values_at(column("Tags to add"), column("Phone change"),
                                    column("Address change"))
                    end)
+    end
+
+    def test_a_contact_created_without_an_email_says_so
+      @report << entry(build_person(email: nil), :created)
+
+      assert_equal "Not in Givebutter yet; new contact without an email", cell("Reason")
+      assert_nil cell("Email")
+    end
+
+    def test_a_match_by_name_says_what_else_matched
+      Report::MATCHES.each_key { |how| @report << entry(build_person(email: nil), :updated, matched_on: how) }
+
+      assert_equal(["Name and phone", "Name and address", "Name; the contact has no email"],
+                   rows.drop(1).map { |row| row[column("Matched on")] })
     end
 
     def test_a_skipped_person_has_no_change_columns

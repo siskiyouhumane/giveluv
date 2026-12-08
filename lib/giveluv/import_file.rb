@@ -10,8 +10,8 @@ module Giveluv
   # Columns are named and ordered as in the template the Givebutter dashboard
   # offers for download (Contacts, Import, Download Import Template). An
   # address is written only when complete, since the importer drops a
-  # partial one, and every row carries the subscription status the importer
-  # requires alongside an email address: subscribed, as through the API.
+  # partial one, and every row with an email carries the subscription status
+  # the importer requires alongside one: subscribed, as through the API.
   # Texting is left off, as it is through the API.
   class ImportFile
     OUTCOMES = %i[created].freeze
@@ -67,7 +67,7 @@ module Giveluv
       person = entry.person
       {
         "First Name" => Report.safe(person.first_name), "Last Name" => Report.safe(person.last_name),
-        "Primary Email" => person.email, "Email Subscription Status" => YES_NO[true],
+        "Primary Email" => person.email, "Email Subscription Status" => person.email && YES_NO[true],
         "Primary Phone Number" => person.phone, "Phone Subscription Status" => person.phone && YES_NO[false],
         "Tags" => tags(entry).join(", ")
       }.merge(address(person.address))

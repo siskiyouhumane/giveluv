@@ -24,6 +24,7 @@ module Giveluv
       existing: "Skip",
       excluded: "Skip",
       invalid_email: "Skip",
+      anonymous: "Skip",
       duplicate: "Skip",
       no_name: "Skip",
       failed: "Failed"
@@ -35,9 +36,20 @@ module Giveluv
       existing: "Already in Givebutter with nothing to add",
       excluded: "On the exclusion list",
       invalid_email: "No usable email address",
+      anonymous: "Anonymous donor; nothing to load",
       duplicate: "Same email as an earlier person in this list",
       no_name: "No name in #{SOURCE}",
       failed: "Givebutter rejected the contact"
+    }.freeze
+
+    # The reason on a Create row for a person with no email.
+    CREATED_WITHOUT_EMAIL = "Not in Givebutter yet; new contact without an email"
+
+    # How a match by name reads in the Matched on column.
+    MATCHES = {
+      name_and_phone: "Name and phone",
+      name_and_address: "Name and address",
+      name_alone: "Name; the contact has no email"
     }.freeze
 
     CHANGES = {
@@ -122,6 +134,8 @@ module Giveluv
     # A repeat row in a donor file is skipped as a person but not as a gift,
     # which the reason says so the Skip isn't read as a lost gift.
     def reason(entry)
+      return CREATED_WITHOUT_EMAIL if entry.outcome == :created && entry.person.email.nil?
+
       text = REASONS.fetch(entry.outcome).sub(SOURCE, source)
       entry.outcome == :duplicate && entry.gift == :recorded ? "#{text}; their gift is still recorded" : text
     end
@@ -138,10 +152,12 @@ module Giveluv
        phone(person), *address(person.address), list(person.attributes)]
     end
 
-    # Which of the person's emails found the Givebutter contact: a match on
-    # the secondary one deserves a second look.
+    # Which of the person's emails found the Givebutter contact (a match on
+    # the secondary one deserves a second look), or what a name match
+    # rested on.
     def matched_on(entry)
       return nil if entry.matched_on.nil?
+      return MATCHES.fetch(entry.matched_on) if entry.matched_on.is_a?(Symbol)
 
       entry.matched_on == entry.person.email ? "Primary email" : "Secondary email"
     end

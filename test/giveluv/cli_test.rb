@@ -417,7 +417,23 @@ module Giveluv
       assert_match(/Mightycause\s+5 people$/, out)
       assert_match(/Created\s+1$/, out)
       assert_match(/Updated\s+2$/, out)
-      assert_match(/No usable email\s+1\n\s+Repeat donor \(counted above; gift recorded\)\s+1\n/, out)
+      assert_match(/Anonymous donor\s+1\n\s+Repeat donor \(counted above; gift recorded\)\s+1\n/, out)
+    end
+
+    def test_mightycause_loads_a_check_donor_without_an_email_by_name
+      stub_apis(people: [], contacts: [])
+      stub_request(:put, %r{#{CONTACTS}/\d+}).to_return(json_response({}))
+      stub_transactions
+      path = write_mightycause([["7", "Chris", "Check", "3 Pine St", "Yreka", "CA", "96097", "", "", "$ 100.00",
+                                 "12/01/2026", "", "Check"]])
+
+      out, err = giveluv("mightycause", path, "--tag", "GT2026", "--campaign", "YBLI3G")
+
+      assert_empty err
+      assert_match(/Created\s+1$/, out)
+      assert_match(/Gifts recorded\s+1$/, out)
+      assert_equal [{ "first_name" => "Chris", "last_name" => "Check", "tags" => ["GT2026"] }], @created
+      assert_equal([[9001, 100.0, "check"]], @transactions.map { |t| t.values_at("contact_id", "amount", "method") })
     end
 
     def test_mightycause_fills_blanks_and_lists_a_differing_phone_as_a_conflict

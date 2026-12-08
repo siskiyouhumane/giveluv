@@ -63,14 +63,16 @@ module Giveluv
       Contact.from_api(@client.contacts.find(id).to_h)
     end
 
-    # Creates a subscribed contact for a person. Only the name, emails and
-    # tags are sent, so a bad phone number or address can't sink the
-    # contact; those follow separately. Givebutter also dedupes a new
-    # contact against existing phone numbers, so leaving the phone out
-    # keeps two people who share one from being merged.
+    # Creates a subscribed contact for a person, or, for one without an
+    # email, a contact with the name and tags alone. Only those are sent,
+    # so a bad phone number or address can't sink the contact; those
+    # follow separately. Givebutter also dedupes a new contact against
+    # existing phone numbers, so leaving the phone out keeps two people who
+    # share one from being merged.
     def create_contact(person, tags:, emails: [])
-      fields = { first_name: person.first_name, last_name: person.last_name, primary_email: person.email,
-                 email_subscription: true, tags: tags }
+      fields = { first_name: person.first_name, last_name: person.last_name }
+      fields.merge!(primary_email: person.email, email_subscription: true) if person.email
+      fields[:tags] = tags
       # Givebutter's schema says a list of strings; the API wants objects.
       fields[:emails] = emails.map { |email| { value: email, type: "personal" } } unless emails.empty?
       Contact.from_api(@client.contacts.create(**fields).to_h)

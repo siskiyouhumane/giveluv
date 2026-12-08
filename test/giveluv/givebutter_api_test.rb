@@ -54,6 +54,14 @@ module Giveluv
       }
     end
 
+    def test_a_person_without_an_email_is_created_from_name_and_tags_alone
+      stub_request(:post, CONTACTS).to_return(json_response({ "data" => record(78) }))
+
+      @api.create_contact(build_person(email: nil), tags: ["GT2026"])
+
+      assert_requested :post, CONTACTS, body: { first_name: "Pat", last_name: "Adopter", tags: ["GT2026"] }
+    end
+
     def test_a_rejected_contact_raises_the_gems_error_with_givebutters_message
       stub_request(:post, CONTACTS).to_return(json_response({ "message" => "The name is required." }, status: 422))
 
