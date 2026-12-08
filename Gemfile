@@ -4,10 +4,6 @@ source "https://rubygems.org"
 
 gemspec
 
-# The API gems live alongside giveluv while they are developed together.
-gem "givebutter", path: "../givebutter"
-gem "shelterluv", path: "../shelterluv"
-
 group :development, :test do
   gem "minitest", "~> 5.20"
   gem "rake", "~> 13.0"

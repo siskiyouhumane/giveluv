@@ -4,6 +4,11 @@ Syncs people from [Shelterluv](https://www.shelterluv.com) into
 [Givebutter](https://givebutter.com) contacts, and loads donors from
 [Mightycause](https://www.mightycause.com) donation exports the same way.
 
+> Built and maintained by the [Siskiyou Humane Society](https://siskiyouhumane.org),
+> a nonprofit animal shelter in Siskiyou County, California. If this gem is useful
+> to you, please consider [making a donation](https://siskiyouhumane.org/support/donate)
+> to help the animals in our care.
+
 - Dedupes on email against every existing Givebutter contact, including each
   contact's additional addresses and a company's point of contact, using the
   person's primary and secondary Shelterluv emails.
@@ -31,16 +36,17 @@ Syncs people from [Shelterluv](https://www.shelterluv.com) into
 Requires Ruby 3.2 or newer.
 
 ```sh
-bundle install
-bundle exec rake install   # builds the gem and installs the giveluv command
+gem install giveluv
 ```
 
+This installs the `giveluv` command.
+
 giveluv talks to the two services through the
-[givebutter](https://github.com/siskiyouhumane/givebutter) and
-[shelterluv](https://github.com/siskiyouhumane/shelterluv) gems, general
-purpose Ruby clients for each API that live in the directories next to this
-one and are usable on their own. giveluv keeps only what is particular to
-the sync: matching, the rules for what to send, and the report files.
+[givebutter](https://rubygems.org/gems/givebutter) and
+[shelterluv](https://rubygems.org/gems/shelterluv) gems, general-purpose
+Ruby clients for each API that are published on their own and usable
+without giveluv. giveluv keeps only what is particular to the sync:
+matching, the rules for what to send, and the report files.
 
 ## Set up
 
@@ -519,6 +525,9 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
 ## Develop
 
 ```sh
+git clone https://github.com/siskiyouhumane/giveluv
+cd giveluv
+bundle install
 bundle exec rake          # tests and RuboCop
 bundle exec rake test
 ```
@@ -526,11 +535,11 @@ bundle exec rake test
 The tests stub both APIs with WebMock and use an in-memory or temporary SQLite
 database. Nothing touches the network.
 
-The `Gemfile` points at the `givebutter` and `shelterluv` gems in the
-sibling directories (`../givebutter`, `../shelterluv`), so a change to either
-is picked up here at once; the gemspec asks for them by version for an
-install from RubyGems. Each gem has its own test suite: `bundle exec rake` in
-its directory.
+The API clients are the [givebutter](https://github.com/siskiyouhumane/givebutter)
+and [shelterluv](https://github.com/siskiyouhumane/shelterluv) gems, each
+with its own repository and test suite. To work on one of them together with
+giveluv, point the `Gemfile` at a local checkout for the while with Bundler's
+`path:` option, and leave that change out of your commits.
 
 How the pieces divide:
 
