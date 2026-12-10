@@ -21,10 +21,41 @@ module Giveluv
       refute_predicate Config.new({ "notes" => "false" }), :notes?
     end
 
+    def test_every_donation_is_recorded_unless_the_file_leaves_some_out
+      config = Config.new
+
+      assert_empty config.ignored_funds + config.ignored_donors + config.ignored_transactions
+      refute_predicate config, :covered_fees_alone?
+
+      config = Config.new({ "ignore_funds" => ["Grant (Development)", " MOU ", ""], "ignore_donors" => "SISK-P-1",
+                            "ignore_transactions" => %w[SISK-T-41 SISK-T-42], "covered_fees_alone" => true })
+
+      assert_equal ["Grant (Development)", "MOU"], config.ignored_funds
+      assert_equal [["SISK-P-1"], %w[SISK-T-41 SISK-T-42]], [config.ignored_donors, config.ignored_transactions]
+      assert_predicate config, :covered_fees_alone?
+    end
+
+    def test_a_covered_fee_alone_is_a_gift_only_when_the_file_says_so
+      refute_predicate Config.new({ "covered_fees_alone" => "no" }), :covered_fees_alone?
+      refute_predicate Config.new({ "covered_fees_alone" => nil }), :covered_fees_alone?
+      assert_predicate Config.new({ "covered_fees_alone" => "yes" }), :covered_fees_alone?
+    end
+
     def test_the_campaign_is_optional_and_trimmed
       assert_nil Config.new.campaign
       assert_nil Config.new({ "campaign" => " " }).campaign
       assert_equal "YBLI3G", Config.new({ "campaign" => " YBLI3G " }).campaign
+    end
+
+    def test_shelterluv_donations_go_under_their_own_campaign_when_one_is_named
+      general = Config.new({ "campaign" => "YBLI3G" })
+      own = Config.new({ "campaign" => "YBLI3G", "shelterluv_campaign" => " JKZEDJ " })
+
+      assert_equal "YBLI3G", general.campaign_for("Shelterluv")
+      assert_equal "JKZEDJ", own.campaign_for("Shelterluv")
+      assert_equal "YBLI3G", own.campaign_for("Mightycause")
+      assert_equal "JKZEDJ", Config.new({ "shelterluv_campaign" => "JKZEDJ" }).campaign_for("Shelterluv")
+      assert_nil Config.new({ "shelterluv_campaign" => "JKZEDJ" }).campaign_for("Mightycause")
     end
 
     def test_reads_api_keys_from_the_file

@@ -84,8 +84,8 @@ module Giveluv
       at = time(row["Date"], row["Time (Pacific)"])
       return nil if amount.nil? || at.nil?
 
-      Gift.new(id: id, amount: amount, at: at, payment: Gifts.payment_for(row["Payment Method"]),
-               note: note(row), refund: presence(row["Refund"]))
+      Gift.new(id: id, source: Gifts::MIGHTYCAUSE, amount: amount, at: at,
+               payment: Gifts.payment_for(row["Payment Method"]), note: note(row), refund: presence(row["Refund"]))
     end
 
     # "$ 1,000.00" is 1000.0. Nil when there is no number.

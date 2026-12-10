@@ -15,13 +15,10 @@ module Giveluv
       invalid_email: "No usable email",
       anonymous: "Anonymous donor",
       duplicate: "Duplicate email",
+      repeat: "Repeat donor (counted above; gift recorded)",
       no_name: "No name",
       failed: "Failed"
     }.freeze
-
-    # On an import, a repeat row is a person already counted; their gift is
-    # still recorded, which the plain label hides.
-    IMPORT_LABELS = LABELS.merge(duplicate: "Repeat donor (counted above; gift recorded)").freeze
 
     DETAIL_LABELS = {
       tags_added: "Contacts tagged",
@@ -46,7 +43,19 @@ module Giveluv
       gift_present: "Gifts already in Givebutter",
       gift_unattached: "Gifts not recorded, no contact",
       gift_refunded: "Gifts refunded, not recorded",
+      gift_reversed: "Gifts refunded after being recorded",
       gift_rejected: "Gifts rejected"
+    }.freeze
+
+    # What was left out of the gifts in a Shelterluv donations report, as
+    # one of them and as several.
+    LEFT_OUT_LABELS = {
+      transaction: ["donation named in ignore_transactions", "donations named in ignore_transactions"],
+      fund: ["donation under a fund in ignore_funds", "donations under a fund in ignore_funds"],
+      donor: ["donation from a person in ignore_donors", "donations from a person in ignore_donors"],
+      fee_alone: ["covered fee with no donation alongside", "covered fees with no donation alongside"],
+      fee_beside: ["covered fee on top of a donation, not part of the gift",
+                   "covered fees on top of a donation, not part of the gifts"]
     }.freeze
 
     APPLY_LABELS = {
@@ -90,6 +99,20 @@ module Giveluv
       verbose_option
     end
 
+    # Shelterluv's API has no donations, so a sync reads them from reports.
+    def self.donations_options
+      method_option :donations, type: :array, banner: "FILE...",
+                                desc: "Also record the donations in these Shelterluv Donations Taken reports " \
+                                      "(.xlsx or .csv) as gifts on the donors' contacts"
+      campaign_option
+    end
+
+    def self.campaign_option
+      method_option :campaign, type: :string, banner: "CODE",
+                               desc: "The Givebutter campaign to record the gifts under; defaults to the config " \
+                                     "file's `campaign`, or for Shelterluv donations its `shelterluv_campaign`"
+    end
+
     def self.conflicts_option(desc = "Write the phone numbers and addresses that differ from the matched " \
                                      "contact's to FILE, for review and `giveluv apply`")
       method_option :conflicts, type: :string, banner: "FILE", desc: desc
@@ -131,8 +154,13 @@ module Giveluv
 
       With --shelterluv FILE..., the people are read from Shelterluv custom reports instead of its
       API, for when the API isn't available; Givebutter is still read and written through its API.
+
+      With --donations FILE..., the donations in Shelterluv's Donations Taken reports are recorded as
+      well, each as a gift on the donor's contact, once: see `giveluv help donations`. Shelterluv's
+      API has no donations, so a report is the only way to read them.
     DESC
     sync_options
+    donations_options
     method_option :shelterluv, type: :array, banner: "FILE...",
                                desc: "Read people from these Shelterluv custom reports (.xlsx or .csv) " \
                                      "instead of the Shelterluv API"
@@ -151,8 +179,13 @@ module Giveluv
 
       This doesn't notice a record corrected in Shelterluv after it was added; an occasional
       `giveluv full` picks those up.
+
+      With --donations FILE..., the donations in Shelterluv's Donations Taken reports are recorded as
+      well: see `giveluv help donations`. Every contact is then listed after all, since a donor
+      without an email can only be matched by name.
     DESC
     sync_options
+    donations_options
     def incremental
       sync(:incremental, lookup: true) { |config| api_clients(config) }
     end
@@ -227,9 +260,7 @@ module Giveluv
                         desc: "Tag every donor in the file with this Givebutter tag; repeat for more than one"
     method_option :contributions, type: :boolean, default: true,
                                   desc: "Record each gift as a transaction on the donor's contact"
-    method_option :campaign, type: :string, banner: "CODE",
-                             desc: "The Givebutter campaign to record the gifts under; defaults to `campaign` " \
-                                   "in the config file"
+    campaign_option
     def mightycause(*files)
       raise Thor::Error, "Give at least one Mightycause export to read" if files.empty?
 
@@ -238,6 +269,48 @@ module Giveluv
                     gifts: options[:contributions] != false, campaign: options[:campaign]) do |config|
         [MightycauseExport.load(*files, tags: options[:tag] || []), givebutter_api(config)]
       end
+    end
+
+    desc "donations FILE...", "Record the donations in Shelterluv donation reports as gifts in Givebutter"
+    long_desc <<~DESC
+      Reads Shelterluv's Donations Taken report (exported as .xlsx or .csv) and records each
+      transaction as a gift on the donor's Givebutter contact, under the campaign
+      named by --campaign or the config file. Shelterluv's API has no donations, so a report is
+      the only way to read them. `giveluv full --donations FILE...` does the same after syncing
+      the people.
+
+      The rows sharing a Transaction ID are one gift, of the donation. A card fee the donor
+      covered on top is not part of the gift, as it isn't of Givebutter's own gifts; the note
+      names it and the summary counts it. The gift carries the transaction's date, its payment
+      type as one of Givebutter's methods, and a note with the Shelterluv transaction ID, the
+      fund, the memo and a check's number. A transaction Givebutter already holds, by that ID, is left
+      alone, so a report covering every year can be run again and again as donations come in.
+
+      A donation refunded or voided in the report is not recorded. One refunded after an earlier
+      run recorded it can't be taken back through Givebutter's API: it is counted and named in a
+      warning, to be removed in the dashboard. A refund of a donation the report doesn't include
+      is named in a warning too.
+
+      The donor is matched as a sync matches a person: by email against every contact, or, for a
+      donor without an email, by name to a contact that shares their phone number or address or
+      has no email either. A donor Givebutter doesn't know is created, with their phone number
+      and address.
+
+      A covered fee with no donation alongside, as when a customer covers the card fee on an
+      adoption, is left out unless the config file says `covered_fees_alone: true`. The config
+      file can leave donations out as well: `ignore_funds` by the report's Fund / GL Code,
+      `ignore_donors` by Person ID and `ignore_transactions` by Transaction ID. What is left out
+      is counted in the summary.
+
+      Run it with --dry-run or --report FILE first: the report lists every transaction and what
+      would happen to it.
+    DESC
+    sync_options
+    campaign_option
+    def donations(*files)
+      raise Thor::Error, "Give at least one Shelterluv donations report to read" if files.empty?
+
+      sync(:import, title: "Shelterluv donations", donations: files) { |config| [nil, givebutter_api(config)] }
     end
 
     desc "apply CONFLICTS.csv", "Apply the phone numbers and addresses in a reviewed conflict report"
@@ -302,19 +375,21 @@ module Giveluv
     # Runs one sync. The block is given the config and returns the Shelterluv
     # and Givebutter sources to read from, so the API connections are only
     # made, and their keys only required, when they are going to be used.
+    # `donations` are the paths of Shelterluv donations reports to read
+    # after the people, if any.
     def sync(mode, title: "#{mode.to_s.capitalize} sync", source: SHELTERLUV, report_path: options[:report],
-             conflicts_path: options[:conflicts], gifts: true, campaign: nil, lookup: false,
-             dry_run: options[:dry_run] == true)
+             conflicts_path: options[:conflicts], donations: options[:donations], gifts: true,
+             campaign: options[:campaign], lookup: false, dry_run: options[:dry_run] == true)
       config = load_config
       outputs = output_paths(report: report_path, import: options[:import], conflicts: conflicts_path)
       report = outputs.except(:conflicts).empty? ? nil : Report.new(source: source)
       people, givebutter = yield config
-      settings = { gifts: gifts, campaign: campaign, origin: source, lookup: lookup, report: report,
-                   dry_run: dry_run || !report.nil? }
+      settings = { gifts: gifts, campaign: campaign || config.campaign_for(source), origin: source, lookup: lookup,
+                   report: report, donations: donations_export(donations, config), dry_run: dry_run || !report.nil? }
       result = Store.open(paths.database_file) do |store|
         build_sync(mode, config, store, source: people, givebutter: givebutter, **settings).call
       end
-      summarize(result, title, source)
+      summarize(result, title, source, **settings.slice(:donations, :campaign))
       write_outputs(report, outputs, config)
       write_conflicts(result, outputs[:conflicts])
       finish(result)
@@ -336,12 +411,40 @@ module Giveluv
     def shelterluv_api(config) = ShelterluvAPI.connect(config, logger: logger)
     def givebutter_api(config) = GivebutterAPI.connect(config, logger: logger)
 
-    def build_sync(mode, config, store, source:, givebutter:, gifts:, campaign:, origin:, lookup:, report:, dry_run:)
+    def build_sync(mode, config, store, source:, givebutter:, donations:, gifts:, campaign:, origin:, lookup:,
+                   report:, dry_run:)
       Sync.new(
-        source: source, givebutter: givebutter, store: store, config: config, mode: mode, gifts: gifts,
-        campaign: campaign || config.campaign, origin: origin, lookup: lookup,
+        source: source, donations: donations, givebutter: givebutter, store: store, config: config, mode: mode,
+        gifts: gifts, campaign: campaign, origin: origin, lookup: lookup,
         exclusions: Exclusions.load(paths.exclusions_file), dry_run: dry_run, report: report, logger: logger
       )
+    end
+
+    # The Shelterluv donations reports at `files`, read as the config says
+    # to; nil when none were asked for.
+    def donations_export(files, config)
+      return nil if files.nil?
+      raise Thor::Error, "Give at least one Shelterluv donations report to read" if files.empty?
+
+      ShelterluvDonationsExport.load(*files, ignore_funds: config.ignored_funds,
+                                             ignore_donors: config.ignored_donors,
+                                             ignore_transactions: config.ignored_transactions,
+                                             fees_alone: config.covered_fees_alone?)
+    end
+
+    # What was left out of the gifts in the donations reports, so the run
+    # can be squared with the report's total, and the refunds in them that
+    # cancel no donation there, which a person must look into.
+    def summarize_donations(donations)
+      say "" unless donations.left_out.empty?
+      donations.left_out.each do |left|
+        say "Left out: #{count(left.count, *LEFT_OUT_LABELS.fetch(left.reason))} (#{money(left.total)})"
+      end
+      donations.unmatched_refunds.each do |refund|
+        warn "Warning: #{refund.id}, a refund of #{money(refund.amount)} to #{refund.name} on " \
+             "#{refund.at.strftime('%Y-%m-%d')}, matches no donation in the report. If that donation is in " \
+             "Givebutter, remove it there."
+      end
     end
 
     # Output files are checked for a folder up front rather than after the
@@ -441,18 +544,27 @@ module Giveluv
       end
     end
 
-    def summarize(result, title, source)
+    # `donations` is the Shelterluv donations export the run read, if any,
+    # and `campaign` the code of the campaign its gifts went under.
+    def summarize(result, title, source, donations: nil, campaign: nil)
+      summarize_people(result, title, source)
+      summarize_gifts(result, campaign) if result.gifts?
+      summarize_donations(donations) unless donations.nil?
+    end
+
+    def summarize_people(result, title, source)
       say headline(result, title)
       say "  Givebutter       #{number(result.givebutter_contacts)} contacts#{' found by email' if result.lookup}"
-      say format("  %-16<source>s %<people>s people%<since>s", source: source, people: number(result.people),
-                                                               since: since(result))
+      say format("  %-16<source>s %<read>s", source: source, read: read(result))
       say ""
-      tabulate(result.counts, result.mode == :import ? IMPORT_LABELS : LABELS)
+      tabulate(result.counts, LABELS)
       say ""
       tabulate(result.details, DETAIL_LABELS)
-      return unless result.gifts?
+    end
 
+    def summarize_gifts(result, campaign)
       say ""
+      say format("  %-44<label>s %8<code>s", label: "Campaign the gifts go under", code: campaign)
       tabulate(result.gifts, GIFT_LABELS)
       say format("  %-44<label>s %8<total>s", label: "Gifts recorded, total", total: money(result.gift_total))
     end
@@ -461,6 +573,16 @@ module Giveluv
       totals.each do |key, total|
         say format("  %-44<label>s %8<total>s", label: labels.fetch(key), total: number(total))
       end
+    end
+
+    # What was read from the source: the people, and the donations handed
+    # to the sync alongside them, or the donations alone.
+    def read(result)
+      people = "#{number(result.people)} people#{since(result)}"
+      return people if result.donations.zero?
+
+      donations = count(result.donations, "donation", "donations")
+      result.people.zero? && result.mode == :import ? donations : "#{people}, #{donations}"
     end
 
     def headline(result, title)

@@ -30,6 +30,12 @@ module Giveluv
       end
     end
 
+    # Stands in for a Shelterluv donations report: donors carrying gifts,
+    # answered whole whatever `since` is, as the real one answers them.
+    FakeDonations = Struct.new(:rows) do
+      def people(since: nil) = rows.each # rubocop:disable Lint/UnusedMethodArgument
+    end
+
     # Stands in for GivebutterAPI, recording every write it is asked to make.
     class FakeGivebutter
       Creation = Data.define(:person, :tags, :emails)

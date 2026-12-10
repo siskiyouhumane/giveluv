@@ -26,6 +26,7 @@ module Giveluv
       invalid_email: "Skip",
       anonymous: "Skip",
       duplicate: "Skip",
+      repeat: "Skip",
       no_name: "Skip",
       failed: "Failed"
     }.freeze
@@ -38,6 +39,7 @@ module Giveluv
       invalid_email: "No usable email address",
       anonymous: "Anonymous donor; nothing to load",
       duplicate: "Same email as an earlier person in this list",
+      repeat: "Same donor as an earlier person in this list",
       no_name: "No name in #{SOURCE}",
       failed: "Givebutter rejected the contact"
     }.freeze
@@ -67,6 +69,7 @@ module Giveluv
       gift_present: "Already in Givebutter",
       gift_unattached: "Not recorded: no contact",
       gift_refunded: "Refunded; not recorded",
+      gift_reversed: "Refunded since it was recorded; remove it in Givebutter",
       gift_rejected: "Givebutter rejected it"
     }.freeze
 
@@ -131,13 +134,13 @@ module Giveluv
       ]
     end
 
-    # A repeat row in a donor file is skipped as a person but not as a gift,
-    # which the reason says so the Skip isn't read as a lost gift.
+    # A repeat donor's row is skipped as a person but not as a gift, which
+    # the reason says so the Skip isn't read as a lost gift.
     def reason(entry)
       return CREATED_WITHOUT_EMAIL if entry.outcome == :created && entry.person.email.nil?
 
       text = REASONS.fetch(entry.outcome).sub(SOURCE, source)
-      entry.outcome == :duplicate && entry.gift == :recorded ? "#{text}; their gift is still recorded" : text
+      entry.outcome == :repeat && entry.gift == :recorded ? "#{text}; their gift is still recorded" : text
     end
 
     # The person's id, the contact matched, and how.

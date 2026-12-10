@@ -40,12 +40,13 @@ module Giveluv
     # Records a gift as an offline transaction on the contact, under the
     # campaign with `campaign` as its code, which Givebutter insists on.
     # The gift's id goes in the transaction's external id, labelled with
-    # the source, which is how a later run knows it is there already; it
-    # is in the internal note too, where people see it.
+    # the gift's source (Shelterluv, Mightycause), which is how a later run
+    # knows it is there already; both are in the internal note too, where
+    # people see them.
     def create_transaction(contact, gift, campaign:)
       @client.transactions.create(contact_id: contact.id.to_i, campaign_code: campaign, amount: gift.amount,
                                   method: gift.payment, transacted_at: gift.at.getutc.iso8601,
-                                  external_id: gift.id, external_label: Gifts::LABEL,
+                                  external_id: gift.id, external_label: gift.source,
                                   internal_note: gift.internal_note)
       nil
     end

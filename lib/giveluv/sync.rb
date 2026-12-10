@@ -22,21 +22,28 @@ module Giveluv
   # address from the person's is listed in the result's `conflicts`, for a
   # person to settle.
   #
-  # A person with no email is still loaded when they carry a gift, so the
-  # gift has a contact to go on: a check comes with a name and perhaps an
-  # address, seldom an email. Such a person is matched by name to a
+  # A person with no email, or with one that can't be used, is still
+  # loaded when they carry a gift, so the gift has a contact to go on: a
+  # check comes with a name and perhaps an address, seldom an email, and
+  # every gift is to be recorded. Such a person is matched by name to a
   # contact that shares their phone number or address, or that has no
-  # email either; see Directory. Shelterluv people carry no gifts, so a
-  # sync never creates a contact without an email.
+  # email either; see Directory. Without a gift they are skipped, so a
+  # sync of people alone never creates a contact without an email.
   #
   # A person carrying a gift, as every row of a donor file does, has it
   # recorded as a transaction on their contact, new or matched, unless
-  # Givebutter holds a transaction with the gift's id already. Gifts land in
-  # GIFTS, tallied apart from the person's outcome.
+  # Givebutter holds a transaction with the gift's source and id already.
+  # Gifts land in GIFTS, tallied apart from the person's outcome.
+  #
+  # Shelterluv's API has no donations, so a sync is handed them apart, as
+  # `donations`: the rows of a Shelterluv donations report, read after the
+  # people. A donor the run has met already, among the people or on an
+  # earlier row, is a :repeat: nothing more is done to their contact, and
+  # the row's gift is recorded on it.
   class Sync
     MODES = %i[full incremental import].freeze
 
-    OUTCOMES = %i[created updated existing excluded invalid_email anonymous duplicate no_name failed].freeze
+    OUTCOMES = %i[created updated existing excluded invalid_email anonymous duplicate repeat no_name failed].freeze
 
     # Incremental syncs reach back this far past the last run, so a record
     # written while that run was in flight isn't missed.
@@ -55,31 +62,44 @@ module Giveluv
     # How each kind of run is named in the note left on a contact.
     RUN_WORDS = { full: "full sync", incremental: "incremental sync", import: "import" }.freeze
 
+    # A run with this many gifts or fewer asks Givebutter for each donor's
+    # transactions; a run with more reads every transaction in the account
+    # once, which is far fewer requests.
+    GIFTS_ASKED_SINGLY = 100
+
+    # How many source records a note names before it counts them instead.
+    SOURCES_NAMED = 3
+
     # How the details added to a contact read in the note.
     DONE_WORDS = { phone: "added a phone number", address: "added an address" }.freeze
 
-    # How a person's id is labelled in the log: a Shelterluv id, or the
-    # tracking number of a donation in an imported file.
-    ID_LABELS = { full: "Shelterluv", incremental: "Shelterluv", import: "tracking #" }.freeze
+    # How the id of a person without a gift is labelled in the log and the
+    # notes: a Shelterluv person's id. A person with a gift is known by the
+    # gift's id, under its source's word for one (Gifts::ID_WORDS).
+    PERSON_ID = "Shelterluv"
 
     # What became of a person's gift: recorded, there already, not recorded
     # for want of a contact (the person was skipped or failed), refunded in
-    # the file, or refused by Givebutter.
-    GIFTS = %i[recorded gift_present gift_unattached gift_refunded gift_rejected].freeze
+    # the file, refunded in the file after an earlier run recorded it
+    # (which only a person can undo, in the dashboard), or refused by
+    # Givebutter.
+    GIFTS = %i[recorded gift_present gift_unattached gift_refunded gift_reversed gift_rejected].freeze
 
     # The outcomes that leave the person with a contact to record a gift on.
-    WITH_CONTACT = %i[created updated existing duplicate].freeze
+    WITH_CONTACT = %i[created updated existing repeat].freeze
 
     # How each gift outcome reads in the log.
     GIFT_WORDS = { recorded: "gift recorded", gift_present: "gift already in Givebutter",
                    gift_unattached: "gift not recorded, no contact", gift_refunded: "gift refunded, not recorded",
+                   gift_reversed: "gift refunded since it was recorded; remove it in the Givebutter dashboard",
                    gift_rejected: "gift rejected" }.freeze
 
     # How each person outcome reads in the log, where it isn't the outcome's own name.
-    OUTCOME_WORDS = { duplicate: "repeat row, person counted earlier" }.freeze
+    OUTCOME_WORDS = { repeat: "repeat donor, counted earlier" }.freeze
 
-    NO_CAMPAIGN = "Gifts need a Givebutter campaign to go under. Pass --campaign CODE, or set campaign in the " \
-                  "config file. (Campaign codes are listed under Campaigns in the Givebutter dashboard.)"
+    NO_CAMPAIGN = "Gifts need a Givebutter campaign to go under. Pass --campaign CODE, or set campaign (or, for " \
+                  "Shelterluv donations, shelterluv_campaign) in the config file. (Campaign codes are listed " \
+                  "under Campaigns in the Givebutter dashboard.)"
 
     Failure = Data.define(:person, :error)
 
@@ -93,40 +113,49 @@ module Giveluv
       end
     end
 
+    # What a run did to one contact over the consecutive rows of one
+    # person, waiting to be left on the contact as a single note.
+    Pending = Struct.new(:person, :contact, :done, :gifts, :ids)
+
     # `conflicts` are the entries whose contact holds a different phone
     # number or address from the person's; `gifts` tallies GIFTS.
     # `gift_total` is the sum of the gifts recorded. `lookup` says whether
     # the contacts were looked up by email rather than listed, in which
-    # case `givebutter_contacts` counts only those found.
+    # case `givebutter_contacts` counts only those found. `donations` is
+    # how many rows came from the donations handed to the sync; `people`
+    # counts the rest.
     Result = Data.define(:mode, :dry_run, :since, :lookup, :givebutter_contacts, :counts, :details, :failures,
-                         :conflicts, :gifts, :gift_total) do
+                         :conflicts, :gifts, :gift_total, :donations) do
       def success? = failures.empty?
-      def people = counts.values.sum
+      def people = counts.values.sum - donations
       def gifts? = gifts.values.sum.positive?
     end
 
     # `source` is the Shelterluv API, a Shelterluv export or a donor file:
     # anything that answers `people(since:)`; `origin` names it for the
-    # notes left on contacts. With `gifts: false`, the gifts people carry
-    # are left unrecorded; otherwise they go under the campaign whose code
-    # is `campaign`, which Givebutter requires. With `lookup`, the people's
-    # emails are looked up in Givebutter instead of every contact being
-    # listed, which suits a run with few people.
-    def initialize(source:, givebutter:, store:, config:, mode:, origin: "Shelterluv", exclusions: Exclusions.new,
-                   gifts: true, campaign: config.campaign, lookup: false, dry_run: false, report: nil,
-                   logger: Logger.new(nil), clock: Time)
-      raise ArgumentError, "mode must be one of #{MODES.join(', ')}" unless MODES.include?(mode)
-
+    # notes left on contacts. `donations` is a Shelterluv donations report,
+    # whose rows are read after the people, every one of them whatever the
+    # mode; `source` may be nil when there are only donations to load. With
+    # `gifts: false`, the gifts people carry are left unrecorded; otherwise
+    # they go under the campaign whose code is `campaign`, which Givebutter
+    # requires. With `lookup`, the people's emails are looked up in
+    # Givebutter instead of every contact being listed, which suits a run
+    # with few people; it is ignored when there are donations, since a
+    # donor without an email can only be matched by name against them all.
+    def initialize(givebutter:, store:, config:, mode:, source: nil, donations: nil, origin: "Shelterluv",
+                   exclusions: Exclusions.new, gifts: true, campaign: config.campaign, lookup: false, dry_run: false,
+                   report: nil, logger: Logger.new(nil), clock: Time)
+      @mode = MODES.include?(mode) ? mode : raise(ArgumentError, "mode must be one of #{MODES.join(', ')}")
       @source = source
+      @donations = donations
       @origin = origin
-      @lookup = lookup
+      @lookup = lookup && donations.nil?
       @gifts = gifts
       @campaign = campaign
       @givebutter = givebutter
       @store = store
       @config = config
       @exclusions = exclusions
-      @mode = mode
       @dry_run = dry_run
       @report = report
       @logger = logger
@@ -137,16 +166,34 @@ module Giveluv
       prepare
       # The source is read first and whole: it is quick, and a refused
       # Shelterluv key should fail before Givebutter's long listing starts.
-      people = each_person.to_a
-      raise ConfigError, NO_CAMPAIGN if @gifts && @campaign.nil? && people.any?(&:gift)
-
+      people = read
+      plan_gifts(people)
       @directory = directory_for(people)
       people.each { |person| process(person) }
+      leave_note
       record_run unless @dry_run
       result
     end
 
     private
+
+    # Everyone the run is about: the people of the source, then the donors
+    # of the donations, a row for each gift.
+    def read
+      people = @source.nil? ? [] : each_person.to_a
+      donors = @donations.nil? ? [] : @donations.people.to_a
+      @donation_rows = donors.size
+      people + donors
+    end
+
+    # Gifts need a campaign to go under, and how those already in
+    # Givebutter are found depends on how many are coming.
+    def plan_gifts(people)
+      gifts = @gifts ? people.count(&:gift) : 0
+      raise ConfigError, NO_CAMPAIGN if @campaign.nil? && gifts.positive?
+
+      @wholesale = gifts > GIFTS_ASKED_SINGLY
+    end
 
     def prepare
       @started_at = @clock.now
@@ -156,10 +203,19 @@ module Giveluv
       @details = DETAILS.to_h { |detail| [detail, 0] }
       @failures = []
       @conflicts = []
+      @created = {}
+      @pending = nil
+      prepare_gifts
+    end
+
+    # What a run keeps of gifts: its tallies, the gifts each contact asked
+    # about holds, every gift in the account once read, and those recorded
+    # by this run.
+    def prepare_gifts
       @gift_counts = GIFTS.to_h { |gift| [gift, 0] }
       @gift_total = 0.0
-      @created = {}
       @recorded = {}
+      @every_gift = nil
       @recorded_now = Set.new
     end
 
@@ -171,11 +227,15 @@ module Giveluv
       Lookup.new(@givebutter).prefetch(people.flat_map(&:emails))
     end
 
+    # A person's consecutive rows share one note, so the note of the
+    # person before is left once someone else comes up.
     def process(person)
+      leave_note unless @pending&.person&.key == person.key
       @done = []
+      @given = nil
       outcome, changes, matched_on, contact = outcome_for(person)
       gift = record_gift(person, outcome)
-      note(person)
+      jot(person)
       tally(person, outcome, changes: changes, matched_on: matched_on, gift: gift, contact: contact)
     end
 
@@ -220,15 +280,19 @@ module Giveluv
       return :excluded if excluded?(person)
       return :no_name unless person.named?
 
-      :duplicate if @seen.include?(person.key)
+      met_before(person) if @seen.include?(person.key)
     end
+
+    # Someone the run has met already: a repeat donor when the row brings
+    # a gift to record, a duplicate otherwise.
+    def met_before(person) = person.gift && @gifts ? :repeat : :duplicate
 
     def excluded?(person) = person.emails.any? { |email| @exclusions.include?(email) }
 
-    # A person with no email at all is loaded when they carry a gift. One
-    # whose email can't be read is not: the file can be corrected.
+    # A person without a usable email, blank or mistyped, is loaded when
+    # they carry a gift that stands; a refunded one needs no contact.
     def loadable_without_email?(person)
-      person.raw_email.nil? && !person.gift.nil?
+      person.email.nil? && !person.gift.nil? && !person.gift.refunded?
     end
 
     # The person's emails that neither Givebutter nor an earlier person in
@@ -253,13 +317,18 @@ module Giveluv
     end
 
     # How the new contact reads in its note: made, subscribed (or, for a
-    # person without an email, without one), tagged, and given its further
+    # person without an email, without one, with the email that couldn't
+    # be used so someone can put it right), tagged, and given its further
     # emails.
     def note_creation(changes, person)
       tags = changes.tags.empty? ? "" : ", with tags #{changes.tags.join(', ')}"
-      how = person.email ? "subscribed to email" : "without an email address"
+      how = person.email ? "subscribed to email" : "without an email address#{unusable_email(person)}"
       @done << "created the contact, #{how}#{tags}"
       @done << "added the email #{changes.emails.join(', ')}" unless changes.emails.empty?
+    end
+
+    def unusable_email(person)
+      person.raw_email ? " (the source has \"#{person.raw_email}\", which can't be used)" : ""
     end
 
     # An existing contact has its blanks filled; nothing about its
@@ -337,7 +406,7 @@ module Giveluv
       return gift_outcome(obstacle, person) if obstacle
 
       @givebutter.create_transaction(contact_for(person), person.gift, campaign: @campaign) unless @dry_run
-      @done << "recorded a gift of #{person.gift.amount_text} made #{gift_date(person.gift)}"
+      @given = person.gift
       gift_outcome(:recorded, person)
     rescue *FATAL_API_ERRORS
       raise
@@ -346,14 +415,22 @@ module Giveluv
       gift_outcome(:gift_rejected, person)
     end
 
-    # Why the gift can't be recorded, or nil when it can: the contact holds
-    # it already, or an earlier row of the file did.
+    # Why the gift can't be recorded, or nil when it can: it was refunded,
+    # the person has no contact, the contact holds it already, or an
+    # earlier row of the file did. A refunded gift the contact holds was
+    # recorded before the refund, and is reported as such.
     def gift_obstacle(person, outcome)
-      return :gift_refunded if person.gift.refunded?
-      return :gift_unattached unless WITH_CONTACT.include?(outcome) && contact_known?(person)
+      held = WITH_CONTACT.include?(outcome) && contact_known?(person)
+      return refund_outcome(person, held) if person.gift.refunded?
+      return :gift_unattached unless held
 
-      id = person.gift.id
-      :gift_present if recorded_on(contact_for(person)).include?(id) || !@recorded_now.add?(id)
+      :gift_present if on_contact?(person) || !@recorded_now.add?(person.gift.key)
+    end
+
+    def refund_outcome(person, held) = held && on_contact?(person) ? :gift_reversed : :gift_refunded
+
+    def on_contact?(person)
+      recorded_on(contact_for(person)).include?(person.gift.key)
     end
 
     def contact_for(person)
@@ -365,46 +442,91 @@ module Giveluv
       !contact_for(person).nil? || @created.key?(person.key)
     end
 
-    # The ids of the gifts already on the contact, read from its own
+    # The keys of the gifts already on the contact, read from its own
     # transactions the first time one of its gifts needs recording. A
-    # contact not yet made holds none.
+    # contact not yet made holds none. A run with many gifts goes by every
+    # gift in the account instead, whichever contact it is on: a gift is
+    # one gift wherever it sits, and must not be recorded on a second
+    # contact because the donor now matches another.
     def recorded_on(contact)
+      return every_gift if @wholesale
       return Set.new if contact.nil?
 
-      @recorded[contact.id] ||= @givebutter.transactions(contact: contact).filter_map { |t| Gifts.id_of(t) }.to_set
+      @recorded[contact.id] ||= @givebutter.transactions(contact: contact).flat_map { |t| Gifts.keys_of(t) }.to_set
+    end
+
+    # The keys of every gift in the account, read once.
+    def every_gift
+      @every_gift ||= @givebutter.transactions.flat_map { |transaction| Gifts.keys_of(transaction) }.to_set
     end
 
     # -- notes -------------------------------------------------------------
 
-    # Leaves a note in the contact's Givebutter timeline saying what this
-    # run did to it, when something was done. A note Givebutter refuses is
-    # a warning: the changes themselves are made.
-    def note(person)
-      return if @dry_run || @done.empty? || !@config.notes?
-
-      contact = contact_for(person)
+    # Keeps what was just done to the person's contact for the note about
+    # it. A donor with many gifts in one run gets one note saying so, not
+    # one a gift, so the rows of one person are gathered while they follow
+    # one another.
+    def jot(person)
+      contact = contact_for(person) if noteworthy?
       return if contact.nil?
 
-      @givebutter.add_note(contact, note_text(person))
+      @pending ||= Pending.new(person, contact, [], [], [])
+      @pending.done.concat(@done)
+      @pending.gifts.concat([@given].compact)
+      @pending.ids << describe_id(person)
+    end
+
+    # Whether the row just processed did anything a note should say.
+    def noteworthy? = !@dry_run && @config.notes? && !(@done.empty? && @given.nil?)
+
+    # Leaves the note that is waiting in its contact's Givebutter timeline,
+    # saying what this run did to the contact. A note Givebutter refuses is
+    # a warning: the changes themselves are made.
+    def leave_note
+      pending = @pending
+      @pending = nil
+      return if pending.nil?
+
+      @givebutter.add_note(pending.contact, note_text(pending))
       @details[:notes_added] += 1
     rescue *FATAL_API_ERRORS
       raise
     rescue Givebutter::APIError => e
       @details[:notes_rejected] += 1
-      @logger.warn("note rejected: #{describe(person)}: #{e.message}")
+      @logger.warn("note rejected: #{describe(pending.person)}: #{e.message}")
     end
 
-    def note_text(person)
-      sentences = @done.map { |done| done.sub(/\A[a-z]/, &:upcase) }
+    def note_text(pending)
+      sentences = [*pending.done, gift_words(pending.gifts)].compact.map { |done| done.sub(/\A[a-z]/, &:upcase) }
       "giveluv, #{@origin} #{RUN_WORDS.fetch(@mode)}, #{@started_at.getutc.strftime('%Y-%m-%d')}: " \
-        "#{sentences.join('. ')}. Source record: #{describe_id(person)}."
+        "#{sentences.join('. ')}. #{source_words(pending.ids.uniq)}."
+    end
+
+    # How the gifts recorded read in the note: one by its amount and day,
+    # several by their number, sum and span.
+    def gift_words(gifts)
+      return nil if gifts.empty?
+      return "recorded a gift of #{gifts.first.amount_text} made #{gift_date(gifts.first)}" if gifts.size == 1
+
+      first, last = gifts.minmax_by(&:at)
+      format("recorded %<count>d gifts totalling $%<total>.2f, made from %<first>s to %<last>s",
+             count: gifts.size, total: gifts.sum(&:amount), first: gift_date(first), last: gift_date(last))
+    end
+
+    # The rows the note speaks of: each by name while they are few.
+    def source_words(ids)
+      return "Source record: #{ids.first}" if ids.size == 1
+      return "Source records: #{ids.join(', ')}" if ids.size <= SOURCES_NAMED
+
+      "Source records: #{ids.first} and #{ids.size - 1} more"
     end
 
     def gift_outcome(outcome, person)
       @gift_counts[outcome] += 1
       @gift_total += person.gift.amount if outcome == :recorded
-      @logger.debug("#{GIFT_WORDS.fetch(outcome)}: #{describe(person)}: #{person.gift.amount_text} " \
-                    "on #{gift_date(person.gift)}")
+      message = "#{GIFT_WORDS.fetch(outcome)}: #{describe(person)}: #{person.gift.amount_text} " \
+                "on #{gift_date(person.gift)}"
+      outcome == :gift_reversed ? @logger.warn(message) : @logger.debug(message)
       outcome
     end
 
@@ -433,7 +555,12 @@ module Giveluv
       "#{who} [#{describe_id(person)}]"
     end
 
-    def describe_id(person) = "#{ID_LABELS.fetch(@mode)} #{person.id}"
+    # A row with a gift is known by the gift's id; a row of an imported
+    # file without one by the id the file's source gives its rows.
+    def describe_id(person)
+      source = person.gift&.source || (@origin if @mode == :import)
+      "#{Gifts::ID_WORDS.fetch(source, PERSON_ID)} #{person.id}"
+    end
 
     def record_run
       @store.record_run(mode: @mode, started_at: @started_at, finished_at: @clock.now, counts: @counts)
@@ -442,7 +569,8 @@ module Giveluv
     def result
       Result.new(mode: @mode, dry_run: @dry_run, since: @since, lookup: @lookup, givebutter_contacts: @directory.size,
                  counts: @counts.dup.freeze, details: @details.dup.freeze, failures: @failures.dup.freeze,
-                 conflicts: @conflicts.dup.freeze, gifts: @gift_counts.dup.freeze, gift_total: @gift_total)
+                 conflicts: @conflicts.dup.freeze, gifts: @gift_counts.dup.freeze, gift_total: @gift_total,
+                 donations: @donation_rows)
     end
   end
 end

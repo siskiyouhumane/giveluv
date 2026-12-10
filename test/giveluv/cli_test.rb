@@ -407,6 +407,168 @@ module Giveluv
 
     # -- failures ----------------------------------------------------------
 
+    # -- recording Shelterluv donations -------------------------------------
+
+    def test_donations_counts_each_transaction_and_its_donor
+      out, err = record_donations
+
+      assert_empty err
+      assert_includes out, "Shelterluv donations\n"
+      assert_match(/Shelterluv\s+5 donations$/, out)
+      assert_match(/Created\s+1$/, out)
+      assert_match(/Already complete\s+1$/, out)
+      assert_match(/Duplicate email\s+0\n\s+Repeat donor \(counted above; gift recorded\)\s+3\n/, out)
+    end
+
+    def test_donations_records_each_gift_once_and_leaves_a_refunded_one_out
+      out, = record_donations
+
+      assert_match(/Gifts recorded\s+3$/, out)
+      assert_match(/Gifts already in Givebutter\s+1$/, out)
+      assert_match(/Gifts refunded, not recorded\s+1$/, out)
+      assert_match(/Gifts recorded, total\s+\$150\.00$/, out)
+      assert_includes out, "Left out: 1 covered fee on top of a donation, not part of the gift ($1.03)"
+      assert_match(/Last sync\s+import, /, giveluv("status").first)
+    end
+
+    def test_donations_sends_the_donation_the_day_the_method_and_the_shelterluv_transaction_id
+      record_donations
+      posted = @transactions.map do |t|
+        t.values_at("contact_id", "amount", "method", "transacted_at", "external_id", "external_label",
+                    "internal_note", "campaign_code")
+      end
+
+      assert_equal [[50, 25.0, "card", "2026-11-30T08:00:00Z", "SISK-T-11", "Shelterluv",
+                     "Shelterluv #SISK-T-11: Monthly Donors; the donor also covered a card fee of $1.03", "YBLI3G"],
+                    [50, 25.0, "card", "2026-11-30T08:00:00Z", "SISK-T-13", "Shelterluv",
+                     "Shelterluv #SISK-T-13: Monthly Donors", "YBLI3G"],
+                    [9001, 100.0, "check", "2026-11-30T08:00:00Z", "SISK-T-15", "Shelterluv",
+                     "Shelterluv #SISK-T-15: General Donation; In memory of Moxie; check 3141", "YBLI3G"]], posted
+    end
+
+    def test_donations_creates_a_donor_without_an_email_by_name_and_leaves_one_note_a_donor
+      record_donations
+
+      assert_equal [{ "first_name" => "Chris", "last_name" => "Check", "tags" => [] }], @created
+      assert_requested :put, "#{CONTACTS}/9001",
+                       body: hash_including("addresses" => [hash_including("city" => "Weed")])
+      assert_equal([[50, "giveluv"], [9001, "giveluv"]], @noted.map { |id, body| [id, body["subject"]] })
+      assert_match(/Recorded 2 gifts totalling \$50\.00, made from 2026-11-30 to 2026-11-30\. Source records: /,
+                   @noted.first.last["note"])
+    end
+
+    def test_donations_leaves_out_what_the_config_says_and_warns_of_a_refund_matching_nothing
+      write_config("campaign: YBLI3G\nignore_funds: [Grant (Development)]\nignore_donors: [SISK-P-1]\n" \
+                   "ignore_transactions: [SISK-T-5]\n")
+      stub_apis(people: [], contacts: [])
+      stub_transactions
+      path = write_donations([donation("SISK-T-1", 32_200, fund: "Grant (Development)"),
+                              donation("SISK-T-2", 20, donor: "SISK-P-1"),
+                              donation("SISK-T-3", 4.19, item: "Covered Fee Donation"),
+                              donation("SISK-T-4", -50, item: "Refunded: Donation", type: "Refund"),
+                              donation("SISK-T-5", 90, payment: "Check (88)")])
+
+      out, err = giveluv("donations", path)
+
+      assert_match(/Shelterluv\s+0 people$/, out)
+      assert_equal ["Left out: 1 donation under a fund in ignore_funds ($32,200.00)",
+                    "Left out: 1 donation from a person in ignore_donors ($20.00)",
+                    "Left out: 1 covered fee with no donation alongside ($4.19)",
+                    "Left out: 1 donation named in ignore_transactions ($90.00)"],
+                   out.lines(chomp: true).grep(/\ALeft out/)
+      assert_includes err, "Warning: SISK-T-4, a refund of $50.00 to Pat Adopter on 2026-11-30, matches no donation " \
+                           "in the report. If that donation is in Givebutter, remove it there."
+      assert_empty @transactions
+    end
+
+    def test_shelterluv_donations_go_under_their_own_campaign_and_other_gifts_under_the_general_one
+      write_config("campaign: YBLI3G\nshelterluv_campaign: JKZEDJ\n")
+      stub_apis(people: [adopter(1, recent: true)], contacts: [])
+      stub_transactions
+      path = write_donations([donation("SISK-T-1", 25)])
+
+      out, = giveluv("donations", path)
+      giveluv("full", "--donations", write_donations([donation("SISK-T-2", 25)]))
+      giveluv("donations", write_donations([donation("SISK-T-3", 25)]), "--campaign", "OTHER1")
+      giveluv("mightycause", write_mightycause([["9", "Pat", "Adopter", "", "", "", "", "pat@example.com", "",
+                                                 "$ 5.00", "12/01/2026", "", "Check"]]))
+
+      assert_match(/Campaign the gifts go under\s+JKZEDJ$/, out)
+      assert_equal(%w[JKZEDJ JKZEDJ OTHER1 YBLI3G], @transactions.map { |t| t["campaign_code"] })
+    end
+
+    def test_a_covered_fee_alone_is_recorded_as_a_gift_only_when_the_config_asks
+      write_config("campaign: YBLI3G\ncovered_fees_alone: true\n")
+      stub_apis(people: [], contacts: [contact(50, "pat@example.com")])
+      stub_transactions
+
+      out, = giveluv("donations", write_donations([donation("SISK-T-3", 4.19, item: "Covered Fee Donation")]))
+
+      refute_includes out, "Left out"
+      assert_equal([[50, 4.19, "Shelterluv #SISK-T-3: Monthly Donors; Covered Fee Donation"]],
+                   @transactions.map { |t| t.values_at("contact_id", "amount", "internal_note") })
+    end
+
+    def test_donations_report_changes_nothing_and_lists_every_transaction
+      path = File.join(@home, "review.csv")
+
+      out, = record_donations("--report", path)
+      rows = CSV.parse(File.read(path, encoding: "UTF-8").delete_prefix(Report::BYTE_ORDER_MARK), headers: true)
+
+      assert_includes out, "Shelterluv donations (dry run, nothing was changed)"
+      assert_empty @transactions + @created
+      assert_equal %w[SISK-T-11 SISK-T-12 SISK-T-13 SISK-T-14 SISK-T-15], rows["Shelterluv ID"]
+      assert_equal ["Record", "Already in Givebutter", "Record", "Refunded; not recorded", "Record"], rows["Gift"]
+      assert_equal %w[$25.00 $25.00 $25.00 $25.00 $100.00], rows["Amount"]
+      assert_equal "Same donor as an earlier person in this list; their gift is still recorded", rows["Reason"][2]
+    end
+
+    def test_donations_need_a_campaign_and_a_report_with_the_right_columns
+      stub_apis(people: [], contacts: [])
+      stub_transactions
+      path = write_donations([donation("SISK-T-1", 25)])
+      bad = TestSupport::Xlsx.write(File.join(@home, "people.xlsx"), [["Person ID", "Name"], ["SISK-P-1", "Pat"]])
+
+      assert_includes giveluv("donations", path, exits: true).last, "Pass --campaign CODE"
+      assert_includes giveluv("donations", bad, "--campaign", "YBLI3G", exits: true).last,
+                      "people.xlsx is missing the Transaction ID, Transaction Date, Item Name, Donation Amount, " \
+                      "Person First Name and Person Last Name columns."
+      assert_includes giveluv("donations", exits: true).last, "Give at least one Shelterluv donations report"
+      assert_empty @transactions
+    end
+
+    def test_a_full_sync_given_donations_syncs_the_people_and_then_records_the_gifts
+      stub_apis(people: [adopter(1, recent: true)], contacts: [])
+      stub_transactions
+      path = write_donations([donation("SISK-T-1", 25, email: "adopter1@example.com"),
+                              donation("SISK-T-2", 10, email: "adopter1@example.com")])
+
+      out, err = giveluv("full", "--donations", path, "--campaign", "YBLI3G")
+
+      assert_empty err
+      assert_match(/\AFull sync\n.*Shelterluv\s+1 people, 2 donations$/m, out)
+      assert_match(/Created\s+1$/, out)
+      assert_match(/Repeat donor \(counted above; gift recorded\)\s+2$/, out)
+      assert_match(/Gifts recorded, total\s+\$35\.00$/, out)
+      assert_equal([[9001, 25.0], [9001, 10.0]], @transactions.map { |t| t.values_at("contact_id", "amount") })
+    end
+
+    def test_an_incremental_sync_given_donations_lists_every_contact_instead_of_looking_people_up
+      stub_apis(people: [adopter(1, recent: true)], contacts: [contact(50, "pat@example.com")])
+      stub_transactions
+      giveluv("full")
+      @contact_queries.clear
+
+      path = write_donations([donation("SISK-T-1", 25)])
+
+      out, = giveluv("incremental", "--donations", path, "--campaign", "YBLI3G")
+
+      assert_match(/Givebutter\s+1 contacts$/, out)
+      assert_match(/, 1 donation$/, out)
+      refute(@contact_queries.any? { |query| query.key?("email") })
+      assert_equal([[50, 25.0]], @transactions.map { |t| t.values_at("contact_id", "amount") })
+    end
+
     # -- importing a Mightycause file --------------------------------------
 
     def test_mightycause_summarizes_every_row_of_the_file
@@ -417,7 +579,7 @@ module Giveluv
       assert_match(/Mightycause\s+5 people$/, out)
       assert_match(/Created\s+1$/, out)
       assert_match(/Updated\s+2$/, out)
-      assert_match(/Anonymous donor\s+1\n\s+Repeat donor \(counted above; gift recorded\)\s+1\n/, out)
+      assert_match(/Anonymous donor\s+1\n\s+Duplicate email\s+0\n\s+Repeat donor .+ gift recorded\)\s+1\n/, out)
     end
 
     def test_mightycause_loads_a_check_donor_without_an_email_by_name
@@ -756,6 +918,42 @@ module Giveluv
                                 ["5", "New", "Donor", "1 Elm St", "Weed", "CA", "96094", "new@example.com", "",
                                  "$ 50.00", "12/01/2026", "", "Bank Account"]])
       giveluv("mightycause", path, "--tag", "GT2026", "--campaign", "YBLI3G")
+    end
+
+    # Records a Donations Taken report into a Givebutter that knows one of
+    # its two donors and holds one of her gifts already. She gave a donation
+    # and covered its card fee, a gift recorded before, and two more, the later
+    # of them since refunded; the other donor has no email and paid by check.
+    def record_donations(*options)
+      stub_apis(people: [], contacts: [contact(50, "pat@example.com")])
+      stub_request(:put, %r{#{CONTACTS}/\d+}).to_return(json_response({}))
+      stub_transactions([{ "id" => 1, "contact_id" => 50,
+                           "external_id" => { "label" => "Shelterluv", "external_id" => "SISK-T-12" } }])
+      check = { donor: "SISK-P-9", first: "Chris", last: "Check", email: nil, payment: "Check (3141)",
+                address: ["3 Pine St", nil, "Weed", "CA", 96_094] }
+      path = write_donations([donation("SISK-T-11", 25), donation("SISK-T-11", 1.03, item: "Covered Fee Donation"),
+                              donation("SISK-T-12", 25), donation("SISK-T-13", 25), donation("SISK-T-14", 25),
+                              donation("SISK-T-15", 100, fund: "General Donation", memo: "In memory of Moxie", **check),
+                              donation("SISK-T-16", -25, item: "Refunded: Donation", type: "Refund")])
+      giveluv("donations", path, "--campaign", "YBLI3G", *options)
+    end
+
+    # One row of Shelterluv's Donations Taken report.
+    def donation(id, amount, item: "Donation", type: "Sale", fund: "Monthly Donors", payment: "Shelterpay Credit/Debit",
+                 memo: nil, donor: "SISK-P-28", first: "Pat", last: "Adopter", address: Array.new(5),
+                 email: "pat@example.com")
+      [item, id, type, Time.utc(2026, 11, 30), fund, "Shelter", amount, "sisk.staff", nil, payment, memo, donor, first,
+       last, *address, nil, nil, nil, email]
+    end
+
+    # Writes a Donations Taken report as Shelterluv exports one.
+    def write_donations(rows)
+      headers = ["Item Name", "Transaction ID", "Transaction Type", "Transaction Date", "Fund / GL Code", "Department",
+                 "Donation Amount", "By (User)", "Cash Drawer", "Payment Type", "Donation Memo", "Person ID",
+                 "Person First Name", "Person Last Name", "Person Street Address 1", "Person Street Address 2",
+                 "Person City", "Person State", "Person Zip", "Person Home Phone", "Person Cell Phone",
+                 "Person Work Phone", "Person Primary Email"]
+      TestSupport::Xlsx.write(File.join(@home, "donations-taken.xlsx"), [headers, *rows])
     end
 
     # Stubs Givebutter's transactions: `existing` are listed, and each one

@@ -38,6 +38,7 @@ module Giveluv
         ["Skip", "No usable email address"],
         ["Skip", "Anonymous donor; nothing to load"],
         ["Skip", "Same email as an earlier person in this list"],
+        ["Skip", "Same donor as an earlier person in this list"],
         ["Skip", "No name in Shelterluv"],
         ["Failed", "Givebutter rejected the contact"]
       ]
@@ -84,11 +85,14 @@ module Giveluv
 
     def test_a_repeat_donors_row_says_the_gift_is_still_recorded
       gift = Gift.new(id: "7", amount: 10, at: Time.utc(2026, 12, 1))
-      @report << entry(build_person(gift: gift), :duplicate).with(gift: :recorded)
+      @report << entry(build_person(gift: gift), :repeat).with(gift: :recorded)
+      @report << entry(build_person(gift: gift), :repeat).with(gift: :gift_present)
       @report << entry(build_person, :duplicate)
 
-      assert_equal(["Same email as an earlier person in this list; their gift is still recorded",
+      assert_equal(["Same donor as an earlier person in this list; their gift is still recorded",
+                    "Same donor as an earlier person in this list",
                     "Same email as an earlier person in this list"], rows.drop(1).map { |row| row[1] })
+      assert_equal(["Record", "Already in Givebutter", nil], rows.drop(1).map { |row| row[column("Gift")] })
     end
 
     def test_the_source_names_the_id_column_and_the_reasons

@@ -1,7 +1,8 @@
 # giveluv
 
 Syncs people from [Shelterluv](https://www.shelterluv.com) into
-[Givebutter](https://givebutter.com) contacts, and loads donors from
+[Givebutter](https://givebutter.com) contacts, records the donations made
+in Shelterluv as gifts on those contacts, and loads donors from
 [Mightycause](https://www.mightycause.com) donation exports the same way.
 
 > Built and maintained by the [Siskiyou Humane Society](https://siskiyouhumane.org),
@@ -24,6 +25,11 @@ Syncs people from [Shelterluv](https://www.shelterluv.com) into
   from the APIs or from exported files, and a CSV ready for Givebutter's
   contact importer.
 - Skips any address on a hand-edited exclusion list.
+- Records the donations in Shelterluv's Donations Taken report as
+  transactions on the donors' contacts, each once however often the report
+  is run, as part of a sync or on its own. Refunds and voids are paired
+  with the donations they cancel. See
+  [Recording Shelterluv donations](#recording-shelterluv-donations).
 - Imports the donors in a Mightycause donations CSV, deduped by email the
   same way and tagged as asked, and records each gift as a transaction on
   the donor's contact, once. Where the file's phone number or address
@@ -85,7 +91,12 @@ shelterluv_api_key:
 givebutter_api_key:
 ignore_attributes: []        # Shelterluv attributes that should not become tags
 country: US                  # sent with addresses; Shelterluv stores none
-campaign:                    # Givebutter campaign code that imported gifts are recorded under
+campaign:                    # Givebutter campaign code that gifts are recorded under
+shelterluv_campaign:         # campaign for Shelterluv donations, when they have their own
+ignore_funds: []             # Shelterluv funds whose donations are not recorded as gifts
+ignore_donors: []            # Shelterluv Person IDs whose donations are not recorded
+ignore_transactions: []      # Shelterluv Transaction IDs of donations that are not recorded
+covered_fees_alone: false    # whether a covered card fee with no donation alongside is a gift
 notes: true                  # leave a note on each contact changed, saying what and when
 ```
 
@@ -109,6 +120,12 @@ giveluv full                       # sync everyone
 giveluv full --shelterluv a.xlsx b.xlsx
                                    # the same, reading people from Shelterluv reports instead of its API
 giveluv incremental                # sync people added or adopting since the previous sync
+giveluv full --donations donations-taken.xlsx
+                                   # sync everyone, then record the donations in a Shelterluv report
+giveluv donations donations-taken.xlsx --report review.csv
+                                   # what recording a Shelterluv donations report alone would do
+giveluv donations donations-taken.xlsx
+                                   # record them
 giveluv status                     # last sync and file locations
 giveluv review review.csv --shelterluv people.xlsx --givebutter contacts.csv companies.csv
                                    # the report, from exported files instead of the APIs
@@ -123,12 +140,13 @@ giveluv apply Donations-conflicts.csv
 | Option | Commands | Effect |
 | --- | --- | --- |
 | `--shelterluv FILE...` | `full` | Reads people from Shelterluv custom reports instead of the Shelterluv API. Givebutter is still read and written through its API. |
+| `--donations FILE...` | `full`, `incremental` | After the people, records the donations in these Shelterluv Donations Taken reports as gifts. `giveluv donations FILE...` does only that. |
 | `--tag TAG` | `mightycause` | Tags every donor in the file with TAG. Repeat it for more than one tag. |
 | `--no-contributions` | `mightycause` | Loads the donors without recording their gifts. |
-| `--campaign CODE` | `mightycause` | The Givebutter campaign the gifts are recorded under. Defaults to `campaign` in `config.yml`; one or the other is required. |
-| `--conflicts FILE` | `full`, `incremental`, `mightycause`, `apply` | Writes the phone numbers and addresses that differ from the matched contact's to FILE. `mightycause` writes one anyway, next to its input; `apply` writes the rows it didn't apply. |
-| `--dry-run`, `-n` | `full`, `incremental`, `mightycause`, `apply` | Summarizes what would happen. Changes nothing in Givebutter or the database. |
-| `--report FILE` | `full`, `incremental`, `mightycause` | Like `--dry-run`, and also writes a CSV to FILE with one row per person. |
+| `--campaign CODE` | `full`, `incremental`, `donations`, `mightycause` | The Givebutter campaign the gifts are recorded under. Defaults to `campaign` in `config.yml`, or for Shelterluv donations to `shelterluv_campaign` when that is set; one of them is required when there are gifts. |
+| `--conflicts FILE` | `full`, `incremental`, `donations`, `mightycause`, `apply` | Writes the phone numbers and addresses that differ from the matched contact's to FILE. `mightycause` writes one anyway, next to its input; `apply` writes the rows it didn't apply. |
+| `--dry-run`, `-n` | `full`, `incremental`, `donations`, `mightycause`, `apply` | Summarizes what would happen. Changes nothing in Givebutter or the database. |
+| `--report FILE` | `full`, `incremental`, `donations`, `mightycause` | Like `--dry-run`, and also writes a CSV to FILE with one row per person. |
 | `--import FILE` | all | Like `--dry-run`, and also writes the contacts the sync would create to FILE for Givebutter's contact importer. The report then lists only the people left out. |
 | `--emails-only` | all | Leaves phone numbers and addresses out of the `--import` file. |
 | `--verbose` | all | Logs each person, and each API request, to stderr. |
@@ -214,6 +232,147 @@ file. Each row then has just the name, email, email subscription status and
 tags, so contacts can be loaded now and a later sync, with API access, can
 fill in the rest.
 
+### Recording Shelterluv donations
+
+```sh
+giveluv donations ~/Downloads/donations-taken.xlsx --report ~/Desktop/review.csv
+giveluv donations ~/Downloads/donations-taken.xlsx
+giveluv full --shelterluv people.xlsx --donations ~/Downloads/donations-taken.xlsx
+```
+
+Shelterluv's API has no donations: its ten endpoints cover animals,
+events, vaccines, people and partners. So donations are read from
+Shelterluv's **Donations Taken** report, exported to Excel.
+A report covers five years at most; pass several to reach further back. A
+transaction in more than one is read once.
+
+`giveluv donations FILE...` records the report's donations and nothing
+else. `--donations FILE...` on `full` or `incremental` does the same after
+the people are synced, in the one run, so the donors' contacts are complete
+before their gifts land on them. Because every transaction is recorded only
+once, the simplest routine is to export the whole range each time and run
+it again: what is already in Givebutter is left alone, and only the new
+donations are added.
+
+The report needs **Transaction ID**, **Transaction Date**, **Item Name**,
+**Donation Amount**, **Person ID**, **Person First Name** and **Person Last
+Name**. **Fund / GL Code**, **Payment Type**, **Donation Memo**, **Person
+Primary Email**, the **Person Cell / Home / Work Phone** columns and the
+**Person Street Address 1 / 2, City, State, Zip** columns are used when
+present. Those are the report's own columns; nothing needs adding.
+
+#### What becomes a gift
+
+The report has a row per item, and the rows sharing a Transaction ID are
+one gift:
+
+| In the report | In Givebutter |
+| --- | --- |
+| A `Donation` row | A gift of that amount |
+| A `Donation` and a `Covered Fee Donation` under one Transaction ID | One gift, of the donation. The fee is not part of it; the note says what the donor covered |
+| A `Covered Fee Donation` alone (a customer covering the card fee on an adoption) | Nothing, unless `covered_fees_alone: true`, when it is a gift of the fee |
+| A `Refunded:` row | Cancels the donation it refunds, which is then not recorded |
+| A `Voided:` row | Cancels the donation in its own transaction |
+
+A covered fee is left out of the gift for two reasons. Givebutter leaves
+it out of its own: a $15 gift whose donor covered a $0.76 fee is a $15
+gift there. And Shelterluv works the fee out on the whole card payment, so
+a $50 donation added to an adoption carries the fee on the adoption fee as
+well. A covered fee with no donation beside it is the same thing with
+nothing given at all: most of the people behind those rows never made a
+donation.
+
+Each gift carries the transaction's date, at midnight US Pacific time since
+the report gives no time of day; its payment type as one of Givebutter's
+methods (anything with "Credit", "Debit" or "Card" is `card`, a check is
+`check`, cash `cash`, anything else `other`); and an internal note such as:
+
+```
+Shelterluv #SISK-T-5121: Monthly Donors; the donor also covered a card fee of $1.03; Shelterpay Monthly Giving Program
+Shelterluv #SISK-T-4408: General Donation; In memory of Moxie; check 3141
+```
+
+That is the fund (the campaign's own funds in Givebutter are not used: the
+report has names, not fund codes), the fee covered on top, the memo, and a
+check's number. The
+Transaction ID also goes on the transaction as its external id, labelled
+"Shelterluv", and that is how a later run knows the gift is there: a
+Shelterluv transaction and a Mightycause donation with the same number are
+still two gifts.
+
+The gifts go under the campaign named by `--campaign`, or else
+`shelterluv_campaign:` in `config.yml`, or else `campaign:`; the summary
+names the one used. Giving Shelterluv's donations a campaign of their own
+keeps years of history out of the totals on a public donation page.
+**That campaign need not be published**: Givebutter accepts a transaction
+through the API for an unpublished campaign, which has no public page at
+all. A campaign made through the API starts out published, though unlisted;
+an update with `published: false` unpublishes it.
+
+A gift is recognised only by that mark. **A donation someone has also
+entered in Givebutter by hand is not recognised, and would be recorded a
+second time**; look for those before the first run, and list their
+Transaction IDs under `ignore_transactions`.
+
+#### Refunds
+
+A refund in the report is a later transaction of its own, with nothing to
+say which donation it undoes. giveluv pairs each refunded row with the same
+donor's row for the same item and amount: the latest one made before the
+refund. A monthly donor's gifts are all alike, so the one taken to be
+refunded is the most recent, which leaves their total right either way.
+
+- A donation refunded or voided is counted as refunded and not recorded,
+  whether or not the fee covered with it was refunded too. A transaction
+  of several donations with one of them refunded is recorded for what was
+  kept, and the note says how much was refunded.
+- A donation recorded by an earlier run and refunded since **can't be taken
+  back through the API**. It is counted under "Gifts refunded after being
+  recorded" and named in a warning, to be removed in the dashboard.
+- A refund that matches no donation in the report, as when the report
+  starts after the donation was made, is named in a warning. If that
+  donation is in Givebutter, remove it there. Listing the refund's
+  Transaction ID under `ignore_transactions` ends the warning.
+
+#### The donors
+
+A donor is matched as a sync matches a person, by email against every
+contact, and one Givebutter doesn't know is created with their phone number
+(cell, else home, else work) and address. The report has no attributes, so
+a donor created here has no tags until a sync of the people adds them.
+
+Many donors, the ones who write checks above all, have no email in
+Shelterluv, and a few have one that can't be used. They are handled as
+[donors without an email](#donors-without-an-email) are: matched by name to
+a contact that shares their phone number or address, or that has no email
+either, and otherwise created without one. Shelterluv's placeholder people
+(a cash box, an "Anonymous Donor") are loaded the same way, as contacts of
+that name holding those gifts, unless they are listed under
+`ignore_donors`.
+
+A donor's rows come together, oldest first, so the review report reads a
+donor at a time, and the donor gets one note for the run ("Recorded 14 gifts
+totalling $364.42, made from 2025-10-01 to 2026-11-01") rather than one a
+gift.
+
+#### Leaving donations out
+
+Every donation in the report is recorded unless `config.yml` says
+otherwise:
+
+```yaml
+ignore_funds: ["Grant (Development)", "MOU"]   # by the report's Fund / GL Code
+ignore_donors: ["SISK-P-1"]                    # by Person ID: a test record
+ignore_transactions: ["SISK-T-1234"]           # by Transaction ID: a check also entered in Givebutter by hand
+covered_fees_alone: true                       # record a covered fee with no donation alongside
+```
+
+Whatever is left out is counted in the summary with its total: the
+donations a setting ignores, the covered fees with no donation alongside,
+and the fees covered on top of a donation. The gifts recorded and those
+lines together come to the report's own total. A setting can be loosened
+later and the report run again: what was left out is then recorded.
+
 ### Importing Mightycause donors
 
 ```sh
@@ -243,8 +402,9 @@ first, or put their email, when they have one, on the exclusion list.
 ### Donors without an email
 
 A check entered by hand usually comes with a name and perhaps an address,
-seldom an email. Such a donor is loaded all the same, so the gift has a
-contact to go on. With no email to dedupe on, giveluv matches them by name
+seldom an email, and now and then a donor's email is mistyped past use.
+Such a donor is loaded all the same, so the gift has a contact to go on:
+every gift is recorded. With no email to dedupe on, giveluv matches them by name
 to a contact that also has their phone number or their address, or else to
 a contact that has no email of its own (as one made from an earlier such
 row has) and no phone number or address that contradicts the row's. A
@@ -252,14 +412,16 @@ contact that has an email is never claimed by name alone: a gift recorded
 on the wrong namesake can't be taken back through the API, while a
 duplicate contact can be merged in the dashboard. When nothing matches, a
 contact is created with the name, tags, phone number and address, and no
-email; it isn't subscribed to anything, having nothing to subscribe.
+email; it isn't subscribed to anything, having nothing to subscribe. When
+the source had an email that couldn't be used, the note on the new contact
+quotes it, so someone can put it right in Givebutter.
 
 The report's **Matched on** column says what a match rested on (`Name and
 phone`, `Name and address`, or `Name; the contact has no email`), and a
 contact created this way has the reason `Not in Givebutter yet; new contact
 without an email`. Run with `--report` first and look at those rows. A
-Shelterluv person without an email is still skipped: they carry no gift,
-and there would be nothing to reach them by.
+Shelterluv person without a usable email who has made no donation is still
+skipped: they carry no gift, and there would be nothing to reach them by.
 
 The file needs **Tracking #**, **Donor First Name**, **Donor Last Name** and
 **Email** columns. **Address**, **City**, **State**, **Zip** and the
@@ -398,8 +560,8 @@ person, in the order Shelterluv returned them (most recently added first):
 | Tags to add | The attributes the contact doesn't already carry as tags |
 | Emails to add | On a `Create` row, the person's secondary email, when no contact has it |
 | Phone change, Address change | `Add`, `Givebutter has it already`, `Differs; see the conflict report`, `Not usable`, `Not added to a company`, or blank when the source has none |
-| Amount, Gift date, Gift | On a Mightycause import, the row's gift and what happens to it: `Record`, `Already in Givebutter`, `Not recorded: no contact`, `Refunded; not recorded`, `Givebutter rejected it` |
-| Shelterluv ID | The person's internal ID (**Mightycause ID**, the donation's tracking number, on an import) |
+| Amount, Gift date, Gift | On a row that carries a gift, the gift and what happens to it: `Record`, `Already in Givebutter`, `Not recorded: no contact`, `Refunded; not recorded`, `Refunded since it was recorded; remove it in Givebutter`, `Givebutter rejected it` |
+| Shelterluv ID | The person's internal ID; on a donation's row, its Transaction ID (**Mightycause ID**, the donation's tracking number, on a Mightycause import) |
 | Givebutter ID, Givebutter name | The contact the email matched, when there is one. A different name here means the email is shared, or the contact is a company. |
 | Givebutter phone, Givebutter address | What the matched contact holds now, so a difference can be judged |
 | Matched on | `Primary email` or `Secondary email`: which of the person's emails found the contact; for a donor without an email, `Name and phone`, `Name and address` or `Name; the contact has no email`. Secondary and name matches deserve a second look. |
@@ -420,9 +582,10 @@ Every person read from Shelterluv ends up in exactly one row of the summary:
 | Updated | An email matched a contact; tags were added, or a missing phone number or address filled in |
 | Already complete | Email matched a contact that already had everything; nothing was sent |
 | Excluded | Email is on the exclusion list |
-| No usable email | Blank or malformed email address in Shelterluv, or a malformed one in a donor file (a blank one is loaded by name) |
+| No usable email | A blank or malformed email address, on someone who brings no gift to record. A donor is loaded by name instead, unless their only gift was refunded |
 | Anonymous donor | A gift given anonymously; nothing to load |
 | Duplicate email | Same address as an earlier person in this run |
+| Repeat donor | A donation from someone already counted in this run, among the people or on an earlier row; nothing more is done to their contact, and the gift is recorded on it |
 | No name | Neither a first nor a last name in Shelterluv; Givebutter requires one |
 | Failed | Givebutter rejected the contact; see the warning for why |
 
@@ -526,11 +689,17 @@ Numbers are normalized before they are sent, so `(530) 555-0100`,
   a note in its Givebutter timeline (Activity, in the dashboard) saying
   what was done and when, and which Shelterluv record or Mightycause
   tracking number it came from; `giveluv apply` notes what it applied. A
-  contact giveluv looked at and left alone gets nothing. A note Givebutter
+  donor whose gifts follow one another in a run gets one note for them
+  all. A contact giveluv looked at and left alone gets nothing. A note Givebutter
   refuses is a warning. `notes: false` in `config.yml` switches them off.
+- **Shelterluv donations come from a report, not the API.** Shelterluv has
+  no donations endpoint, so no sync can pick them up unattended: export the
+  Donations Taken report and pass it with `--donations`, or to `giveluv
+  donations`.
 - **`incremental` looks people up by email.** Rather than list every
   contact in the account, it asks Givebutter for the few people's emails,
-  fifty at a time. Givebutter matches a contact's additional emails too,
+  fifty at a time (given `--donations`, it lists every contact after all,
+  since a donor without an email can only be matched by name). Givebutter matches a contact's additional emails too,
   but not a company's point of contact, so a person whose only match is a
   company they speak for is created as a new contact by `incremental`
   where `full` would have tagged the company.
@@ -575,6 +744,8 @@ How the pieces divide:
 | `Giveluv::ShelterluvAPI` | People and adopters from Shelterluv as `Giveluv::Person` records |
 | `Giveluv::Person`, `Contact` | The normalized views of a person and a contact the sync compares |
 | `Giveluv::ShelterluvExport`, `GivebutterExport`, `MightycauseExport` | The same people and contacts read from exported files, each checked for its columns by `Giveluv::Columns` |
+| `Giveluv::ShelterluvDonationsExport` | The transactions in Shelterluv's Donations Taken reports as donors carrying gifts, with refunds paired to the donations they cancel |
+| `Giveluv::Gift`, `Gifts` | A gift and the mark on a Givebutter transaction (the source and the source's id) that keeps it from being recorded twice |
 
 ## License
 

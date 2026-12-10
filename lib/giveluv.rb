@@ -26,6 +26,7 @@ require_relative "giveluv/givebutter_api"
 require_relative "giveluv/givebutter_export"
 require_relative "giveluv/import_file"
 require_relative "giveluv/mightycause_export"
+require_relative "giveluv/shelterluv_donations_export"
 require_relative "giveluv/changes"
 require_relative "giveluv/sync"
 require_relative "giveluv/report"
@@ -33,6 +34,7 @@ require_relative "giveluv/conflicts"
 require_relative "giveluv/resolve"
 require_relative "giveluv/cli"
 
-# Syncs Shelterluv people, and donors from Mightycause exports, into Givebutter contacts.
+# Syncs Shelterluv people into Givebutter contacts, and records the gifts in Shelterluv donation reports
+# and Mightycause exports on them.
 module Giveluv
 end

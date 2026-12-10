@@ -175,6 +175,17 @@ module Giveluv
                                                   "internal_note" => "Mightycause #77")
     end
 
+    def test_a_gift_is_labelled_with_the_source_it_came_from
+      stub = stub_request(:post, TRANSACTIONS).to_return(json_response({ "id" => 9 }))
+      gift = Gift.new(id: "SISK-T-138", source: Gifts::SHELTERLUV, amount: 26.03, at: Time.utc(2026, 11, 30, 8),
+                      payment: "card", note: "Monthly Donors")
+
+      @api.create_transaction(build_contact(id: "42"), gift, campaign: "C")
+
+      assert_requested stub, body: hash_including("external_id" => "SISK-T-138", "external_label" => "Shelterluv",
+                                                  "internal_note" => "Shelterluv #SISK-T-138: Monthly Donors")
+    end
+
     def test_leaves_a_note_in_the_contacts_timeline
       stub = stub_request(:post, "#{CONTACTS}/42/activities").to_return(json_response({ "id" => 5 }))
 

@@ -738,7 +738,7 @@ module Giveluv
 
       result = sync(mode: :import, report: entries)
 
-      assert_equal 1, result.counts[:duplicate]
+      assert_equal({ existing: 1, repeat: 1 }, result.counts.select { |_, n| n.positive? })
       assert_equal gifts(recorded: 2), result.gifts
       assert_in_delta 50.0, result.gift_total
       assert_equal %w[501 501], givebutter.gifts.map(&:contact_id)
@@ -766,7 +766,7 @@ module Giveluv
     end
 
     def test_a_gift_from_someone_without_a_contact_or_refunded_is_not_recorded
-      person(nil, added_at: LAST_MONTH, raw_email: "pat at example", gift: gift("1"))
+      person("kim@example.com", added_at: LAST_MONTH, first_name: "", last_name: "", gift: gift("1"))
       person("pat@example.com", added_at: LAST_MONTH, gift: gift("2", refund: "$ 25.00"))
       givebutter.fail_for("sam@example.com", Givebutter::ValidationError.new(status: 422, body: "No name"))
       person("sam@example.com", added_at: LAST_MONTH, gift: gift("3"))
@@ -793,14 +793,31 @@ module Giveluv
       assert_equal %w[9001], givebutter.gifts.map(&:contact_id)
     end
 
-    def test_a_person_whose_email_cannot_be_read_is_skipped_even_with_a_gift
-      person(nil, added_at: LAST_MONTH, raw_email: "pat at example", gift: gift("1"))
+    def test_a_donor_whose_email_cannot_be_read_is_loaded_by_name_so_their_gift_is_recorded
+      @config = Config.new
+      donor = person(nil, added_at: LAST_MONTH, raw_email: "pat at example", gift: gift("1"))
+      person(nil, added_at: LAST_MONTH, raw_email: "sam at example", first_name: "Sam")
 
       result = sync(mode: :import)
 
-      assert_equal 1, result.counts[:invalid_email]
-      assert_equal gifts(gift_unattached: 1), result.gifts
+      assert_equal({ created: 1, invalid_email: 1 }, result.counts.select { |_, n| n.positive? })
+      assert_equal gifts(recorded: 1), result.gifts
+      assert_equal [donor], givebutter.creations.map(&:person)
+      assert_includes givebutter.notes.first.text, "Created the contact, without an email address (the source has " \
+                                                   "\"pat at example\", which can't be used)."
+    end
+
+    def test_a_donor_whose_email_cannot_be_read_is_matched_by_name_and_phone_before_one_is_created
+      givebutter([build_contact(id: "77", emails: ["pat@example.com"], phones: ["+15305550100"])])
+      person(nil, added_at: LAST_MONTH, raw_email: "pat@example", phone: "+15305550100", gift: gift("1"))
+      entries = []
+
+      result = sync(mode: :import, report: entries)
+
+      assert_equal 1, result.counts[:existing]
       assert_empty givebutter.creations
+      assert_equal %w[77], givebutter.gifts.map(&:contact_id)
+      assert_equal [:name_and_phone], entries.map(&:matched_on)
     end
 
     def test_a_shelterluv_person_without_an_email_is_still_skipped
@@ -854,7 +871,7 @@ module Giveluv
       result = sync(mode: :import)
 
       assert_equal 1, result.counts[:created]
-      assert_equal 1, result.counts[:duplicate]
+      assert_equal 1, result.counts[:repeat]
       assert_equal %w[9001 9001], givebutter.gifts.map(&:contact_id)
     end
 
@@ -942,6 +959,192 @@ module Giveluv
       refute_predicate givebutter, :transactions_listed?
     end
 
+    # -- donations handed to a sync ----------------------------------------
+
+    def test_donations_are_read_after_the_people_and_recorded_on_their_contacts
+      person("pat@example.com", added_at: LAST_MONTH, attributes: ["Foster"])
+      donations = [donor("pat@example.com", "SISK-T-1"), donor("pat@example.com", "SISK-T-2"),
+                   donor("sam@example.com", "SISK-T-3")]
+      entries = []
+
+      result = sync(donations: FakeDonations.new(donations), report: entries)
+
+      assert_equal({ created: 2, repeat: 2 }, result.counts.select { |_, n| n.positive? })
+      assert_equal [1, 3], [result.people, result.donations]
+      assert_equal gifts(recorded: 3), result.gifts
+      assert_equal([%w[9001 SISK-T-1], %w[9001 SISK-T-2], %w[9002 SISK-T-3]],
+                   givebutter.gifts.map { |recorded| [recorded.contact_id, recorded.gift.id] })
+      assert_equal([[["Foster"], "pat@example.com"], [[], "sam@example.com"]],
+                   givebutter.creations.map { |creation| [creation.tags, creation.person.email] })
+      assert_equal %i[created repeat repeat created], entries.map(&:outcome)
+    end
+
+    def test_a_donor_is_matched_to_their_contact_like_any_person
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"])])
+
+      result = sync(donations: FakeDonations.new([donor("pat@example.com", "SISK-T-1", phone: "+15305550100")]))
+
+      assert_equal({ updated: 1 }, result.counts.select { |_, n| n.positive? })
+      assert_equal [0, 1], [result.people, result.donations]
+      assert_equal %w[501], givebutter.gifts.map(&:contact_id)
+      assert_equal %w[501], givebutter.phones.map(&:contact_id)
+    end
+
+    def test_an_incremental_sync_reads_every_donation_and_lists_every_contact_to_match_them
+      last_run_at(LAST_MONTH)
+      givebutter([build_contact(id: "77", emails: [], first_name: "Chris", last_name: "Check")])
+      person("old@example.com", added_at: THREE_YEARS_AGO)
+      old_gift = donor(nil, "SISK-T-1", first_name: "Chris", last_name: "Check", at: THREE_YEARS_AGO)
+
+      result = sync(mode: :incremental, lookup: true, donations: FakeDonations.new([old_gift]))
+
+      refute result.lookup
+      assert_empty givebutter.lookups
+      assert_equal [0, 1], [result.people, result.donations]
+      assert_equal %w[77], givebutter.gifts.map(&:contact_id)
+      assert_empty givebutter.creations
+    end
+
+    def test_a_person_without_an_email_is_skipped_as_a_person_and_created_for_their_donation
+      person(nil, added_at: LAST_MONTH, first_name: "Chris", last_name: "Check")
+      donations = [donor(nil, "SISK-T-1", first_name: "Chris", last_name: "Check"),
+                   donor(nil, "SISK-T-2", first_name: "Chris", last_name: "Check")]
+
+      result = sync(donations: FakeDonations.new(donations))
+
+      assert_equal({ created: 1, invalid_email: 1, repeat: 1 }, result.counts.select { |_, n| n.positive? })
+      assert_equal %w[9001 9001], givebutter.gifts.map(&:contact_id)
+    end
+
+    def test_donations_alone_need_no_source_of_people
+      result = Sync.new(givebutter: givebutter, store: @store, config: @config, mode: :import, campaign: "YBLI3G",
+                        donations: FakeDonations.new([donor("pat@example.com", "SISK-T-1")])).call
+
+      assert_equal [0, 1], [result.people, result.donations]
+      assert_equal gifts(recorded: 1), result.gifts
+    end
+
+    def test_a_gift_is_told_from_another_sources_gift_with_the_same_id
+      @givebutter = FakeGivebutter.new(
+        [build_contact(id: "501", emails: ["pat@example.com"])],
+        transactions: [{ "contact_id" => 501, "external_id" => { "label" => "Mightycause", "external_id" => "7" } },
+                       { "contact_id" => 501, "external_id" => { "label" => "Shelterluv", "external_id" => "8" } },
+                       { "contact_id" => 501, "internal_note" => "Shelterluv #SISK-T-9: Monthly Donors" }]
+      )
+      donations = %w[7 8 SISK-T-9].map { |id| donor("pat@example.com", id) }
+
+      result = sync(donations: FakeDonations.new(donations))
+
+      assert_equal gifts(recorded: 1, gift_present: 2), result.gifts
+      assert_equal(["7"], givebutter.gifts.map { |recorded| recorded.gift.id })
+    end
+
+    def test_a_run_with_many_gifts_reads_every_transaction_once_and_knows_a_gift_on_any_contact
+      @givebutter = FakeGivebutter.new(
+        [build_contact(id: "501", emails: ["donor0@example.com"])],
+        transactions: [{ "contact_id" => 777, "internal_note" => "Shelterluv #SISK-T-0" },
+                       { "contact_id" => 501, "internal_note" => "Shelterluv #SISK-T-1: Monthly Donors" }]
+      )
+      many = Sync::GIFTS_ASKED_SINGLY + 1
+      donations = Array.new(many) { |n| donor("donor#{n % 20}@example.com", "SISK-T-#{n}") }
+
+      result = sync(donations: FakeDonations.new(donations))
+
+      assert_equal gifts(recorded: many - 2, gift_present: 2), result.gifts
+      assert_equal [nil], givebutter.transactions_asked
+      refute_includes givebutter.gifts.map { |recorded| recorded.gift.id }, "SISK-T-0"
+    end
+
+    def test_a_donation_refunded_in_the_report_is_not_recorded
+      refunded = donor("pat@example.com", "SISK-T-1", refund: "refunded")
+
+      result = sync(donations: FakeDonations.new([refunded, donor("pat@example.com", "SISK-T-2")]))
+
+      assert_equal gifts(recorded: 1, gift_refunded: 1), result.gifts
+      assert_equal(["SISK-T-2"], givebutter.gifts.map { |recorded| recorded.gift.id })
+    end
+
+    def test_a_donation_refunded_after_it_was_recorded_is_counted_and_warned_about
+      @givebutter = FakeGivebutter.new(
+        [build_contact(id: "501", emails: ["pat@example.com"])],
+        transactions: [{ "contact_id" => 501,
+                         "external_id" => { "label" => "Shelterluv", "external_id" => "SISK-T-1" } }]
+      )
+      log = StringIO.new
+      entries = []
+
+      result = sync(donations: FakeDonations.new([donor("pat@example.com", "SISK-T-1", refund: "refunded")]),
+                    logger: Logger.new(log), report: entries)
+
+      assert_equal gifts(gift_reversed: 1), result.gifts
+      assert_empty givebutter.gifts
+      assert_equal [:gift_reversed], entries.map(&:gift)
+      assert_includes log.string, "gift refunded since it was recorded; remove it in the Givebutter dashboard: " \
+                                  "pat@example.com [Shelterluv transaction SISK-T-1]: $25.00 on 2026-12-01"
+    end
+
+    def test_a_donor_without_an_email_whose_only_gift_was_refunded_gets_no_contact
+      refunded = donor(nil, "SISK-T-1", first_name: "Chris", last_name: "Check", refund: "voided")
+
+      result = sync(donations: FakeDonations.new([refunded]))
+
+      assert_equal({ invalid_email: 1 }, result.counts.select { |_, n| n.positive? })
+      assert_equal gifts(gift_refunded: 1), result.gifts
+      assert_empty givebutter.creations
+    end
+
+    def test_a_donor_with_many_gifts_gets_one_note_for_them_all
+      @config = Config.new
+      givebutter([build_contact(id: "501", emails: ["pat@example.com"]),
+                  build_contact(id: "502", emails: ["sam@example.com"])])
+      donations = [donor("pat@example.com", "SISK-T-0", at: Time.utc(2026, 8, 1), amount: 25.0),
+                   donor("pat@example.com", "SISK-T-1", at: Time.utc(2026, 9, 1), amount: 25.0),
+                   donor("pat@example.com", "SISK-T-2", at: Time.utc(2026, 10, 1), amount: 26.03),
+                   donor("pat@example.com", "SISK-T-3", at: Time.utc(2026, 11, 1), amount: 25.0),
+                   donor("sam@example.com", "SISK-T-4", at: Time.utc(2026, 11, 2), amount: 100.0)]
+
+      result = sync(donations: FakeDonations.new(donations))
+
+      assert_equal 2, result.details[:notes_added]
+      assert_equal [
+        FakeGivebutter::Note.new(
+          contact_id: "501",
+          text: "giveluv, Shelterluv full sync, 2026-11-12: Recorded 4 gifts totalling $101.03, made from " \
+                "2026-08-01 to 2026-11-01. Source records: Shelterluv transaction SISK-T-0 and 3 more."
+        ),
+        FakeGivebutter::Note.new(
+          contact_id: "502",
+          text: "giveluv, Shelterluv full sync, 2026-11-12: Recorded a gift of $100.00 made 2026-11-02. " \
+                "Source record: Shelterluv transaction SISK-T-4."
+        )
+      ], givebutter.notes
+    end
+
+    def test_a_person_followed_at_once_by_their_donation_shares_one_note_naming_both_records
+      @config = Config.new
+      person("pat@example.com", added_at: LAST_MONTH)
+
+      sync(donations: FakeDonations.new([donor("pat@example.com", "SISK-T-1")]))
+
+      assert_equal ["giveluv, Shelterluv full sync, 2026-11-12: Created the contact, subscribed to email. " \
+                    "Recorded a gift of $25.00 made 2026-12-01. Source records: Shelterluv 1, Shelterluv " \
+                    "transaction SISK-T-1."], givebutter.notes.map(&:text)
+    end
+
+    def test_people_in_between_keep_a_persons_note_apart_from_the_note_for_their_gifts
+      @config = Config.new
+      person("pat@example.com", added_at: LAST_MONTH)
+      person("sam@example.com", added_at: LAST_MONTH)
+
+      sync(donations: FakeDonations.new([donor("pat@example.com", "SISK-T-1")]))
+
+      assert_equal([["9001", "Created the contact, subscribed to email. Source record: Shelterluv 1."],
+                    ["9002", "Created the contact, subscribed to email. Source record: Shelterluv 2."],
+                    ["9001", "Recorded a gift of $25.00 made 2026-12-01. Source record: Shelterluv transaction " \
+                             "SISK-T-1."]],
+                   givebutter.notes.map { |note| [note.contact_id, note.text.split(": ", 2).last] })
+    end
+
     def test_an_unknown_mode_is_rejected
       assert_raises(ArgumentError) { sync(mode: :sideways) }
     end
@@ -1023,7 +1226,7 @@ module Giveluv
       assert_equal 8, result.people
       assert_equal Sync::OUTCOMES, result.counts.keys
       assert_equal({ created: 2, updated: 1, existing: 1, excluded: 1, invalid_email: 1, anonymous: 0, duplicate: 1,
-                     no_name: 1, failed: 0 }, result.counts)
+                     repeat: 0, no_name: 1, failed: 0 }, result.counts)
       assert_equal 2, result.givebutter_contacts
       assert_predicate result, :success?
     end
@@ -1069,6 +1272,13 @@ module Giveluv
 
     def gift(id, **fields)
       Gift.new(id: id, amount: 25.0, at: Time.utc(2026, 12, 1), payment: "card", **fields)
+    end
+
+    # A row of a Shelterluv donations report: the donor, known by the
+    # transaction's id, carrying the gift.
+    def donor(email, id, first_name: "Pat", last_name: "Adopter", phone: nil, **gift)
+      build_person(id: id, email: email, first_name: first_name, last_name: last_name, phone: phone,
+                   gift: gift(id, source: Gifts::SHELTERLUV, **gift))
     end
 
     def sync(mode: :full, campaign: "YBLI3G", **)
